@@ -159,6 +159,31 @@ export const onRequestPost: AppPagesFunction = async (context) => {
       return jsonResponse({ success: true, target_stock: targetStock, updatedCount }, 200);
     }
 
+    if (action === 'bulk_set_min_stock') {
+      const minStockAlert = toIntRupiah(body.min_stock_alert ?? body.min_stock, -1);
+      if (minStockAlert < 0) {
+        return jsonResponse({ error: 'min_stock_alert harus bernilai >= 0.' }, 400);
+      }
+
+      const res = await env.DB.prepare('UPDATE products SET min_stock_alert = ?, updated_at = ?')
+        .bind(minStockAlert, nowIso)
+        .run();
+
+      const updatedCount = Number(res.meta?.changes ?? 0);
+      await writeAuditLog(env.DB, {
+        userId: data.user.id,
+        userEmail: data.user.email,
+        performerName: data.user.full_name,
+        tableName: 'products',
+        recordId: 'BULK_MIN_STOCK',
+        action: 'BULK_SET_MIN_STOCK',
+        newData: { min_stock_alert: minStockAlert, updated_count: updatedCount },
+        notes: `Set batas minimum stok massal seluruh produk menjadi ${minStockAlert}`,
+      });
+
+      return jsonResponse({ success: true, min_stock_alert: minStockAlert, updatedCount }, 200);
+    }
+
     if (action === 'delete_all') {
       const fkCheck = await env.DB.prepare(
         `SELECT

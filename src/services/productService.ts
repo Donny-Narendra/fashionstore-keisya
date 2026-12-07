@@ -196,6 +196,20 @@ export async function bulkSetAllProductStock(targetStock: number = 100): Promise
 }
 
 /**
+ * Memperbarui batas minimum stok (min_stock_alert) seluruh produk di tabel products.
+ */
+export async function bulkSetAllProductMinStock(minStockAlert: number): Promise<void> {
+  const validMinStock = Math.max(0, Math.round(Number(minStockAlert) || 0));
+  await apiFetch('/api/products', {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'bulk_set_min_stock',
+      min_stock_alert: validMinStock,
+    }),
+  });
+}
+
+/**
  * Memperbarui harga jual produk (sell_price) langsung dari kasir POS
  * serta mencatat perubahan harga tersebut ke audit_logs di server.
  */

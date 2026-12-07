@@ -1,8 +1,9 @@
 import React, { useEffect, useState, useRef } from 'react';
+import { BellRing } from 'lucide-react';
 import AdminLayout from '../../components/layout/AdminLayout';
 import { Produk, addProduk, updateProduk, deleteProduk, RiwayatStok, getRiwayatStok, ProductCategory, getProductCategories } from '../../services/koperasiService';
 import {
-  bulkSetAllProductStock,
+  bulkSetAllProductMinStock,
   deleteAllProductsInventory,
   fetchAllProductsPaged,
   ImportProgress,
@@ -45,7 +46,11 @@ export default function ManajemenProduk() {
   const [parseResult, setParseResult] = useState<ProductParseResult | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState<ImportProgress | null>(null);
-  const [isSettingBulkStock, setIsSettingBulkStock] = useState(false);
+
+  // Bulk Min Stock Alert modal states
+  const [isBulkMinStockModalOpen, setIsBulkMinStockModalOpen] = useState(false);
+  const [bulkMinStockInput, setBulkMinStockInput] = useState('5');
+  const [isUpdatingBulkMinStock, setIsUpdatingBulkMinStock] = useState(false);
 
   // Reset Inventory states
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
@@ -315,31 +320,26 @@ export default function ManajemenProduk() {
     exportToPDF(headers, data, 'Data_Produk', 'Laporan Data Produk Koperasi');
   };
 
-  const handleBulkSetStock100 = async () => {
-    const confirmMsg =
-      'Apakah Anda yakin ingin mengubah stok SELURUH produk di katalog menjadi 100 untuk keperluan uji coba?';
-    const confirmed =
-      typeof showConfirm === 'function'
-        ? await showConfirm({
-            title: 'Set Stok = 100 (Uji Coba)',
-            message: confirmMsg,
-            confirmText: 'Ya, Set Stok = 100',
-            variant: 'primary',
-          })
-        : window.confirm(confirmMsg);
+  const handleBulkSetMinStock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = bulkMinStockInput.trim();
+    const parsed = Number(trimmed);
+    if (trimmed === '' || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+      showToast('Batas minimum stok harus berupa angka bulat minimal 0.', 'error');
+      return;
+    }
 
-    if (!confirmed) return;
-
-    setIsSettingBulkStock(true);
+    setIsUpdatingBulkMinStock(true);
     try {
-      await bulkSetAllProductStock(100);
-      showToast('Stok seluruh produk berhasil diperbarui menjadi 100.', 'success');
+      await bulkSetAllProductMinStock(parsed);
+      showToast(`Batas minimum stok seluruh produk berhasil diperbarui menjadi ${parsed}.`, 'success');
+      setIsBulkMinStockModalOpen(false);
       await fetchProducts();
     } catch (error: any) {
-      console.error('Error setting bulk product stock', error);
-      showToast(error?.message || 'Gagal memperbarui stok produk secara massal', 'error');
+      console.error('Error setting bulk min stock alert', error);
+      showToast(error?.message || 'Gagal memperbarui batas minimum stok secara massal', 'error');
     } finally {
-      setIsSettingBulkStock(false);
+      setIsUpdatingBulkMinStock(false);
     }
   };
 
@@ -415,12 +415,15 @@ export default function ManajemenProduk() {
             </button>
             <button
               type="button"
-              onClick={handleBulkSetStock100}
-              disabled={isSettingBulkStock || loading}
-              className="flex items-center gap-2 bg-amber-50 border border-amber-300 text-amber-800 px-4 py-2 rounded-lg font-label-lg shadow-sm hover:bg-amber-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              onClick={() => {
+                setBulkMinStockInput('5');
+                setIsBulkMinStockModalOpen(true);
+              }}
+              disabled={loading || products.length === 0}
+              className="flex items-center gap-2 bg-surface-container-lowest border border-outline text-primary px-4 py-2 rounded-lg font-label-lg shadow-sm hover:bg-surface-container-low transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[20px]">inventory_2</span>
-              {isSettingBulkStock ? 'Memperbarui Stok...' : 'Set Stok = 100 (Uji Coba)'}
+              <BellRing className="w-[18px] h-[18px]" />
+              Set Peringatan Minimum Stok
             </button>
             <button
               type="button"
@@ -1140,6 +1143,64 @@ export default function ManajemenProduk() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Set Peringatan Minimum Stok Massal */}
+      {isBulkMinStockModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="bg-surface rounded-2xl w-full max-w-md overflow-hidden shadow-lg border border-outline-variant/30 flex flex-col">
+            <div className="p-6 border-b border-outline-variant/30 flex items-center gap-3 bg-surface-container-lowest">
+              <BellRing className="w-6 h-6 text-primary shrink-0" />
+              <div>
+                <h2 className="text-title-lg font-title-lg text-on-surface">Set Peringatan Minimum Stok</h2>
+                <p className="text-label-sm text-on-surface-variant mt-0.5">
+                  Atur batas minimum stok untuk seluruh {products.length} produk
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleBulkSetMinStock} className="flex flex-col">
+              <div className="p-6 flex flex-col gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-label-md font-label-md text-on-surface-variant">
+                    Batas Minimum Stok (Min. Stok Alert)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={bulkMinStockInput}
+                    onChange={(e) => setBulkMinStockInput(e.target.value)}
+                    disabled={isUpdatingBulkMinStock}
+                    className="px-4 py-2 bg-surface-container-lowest border border-outline rounded-lg text-body-md focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-all"
+                    required
+                  />
+                </div>
+                <p className="text-label-sm text-on-surface-variant">
+                  Produk dengan jumlah stok kurang dari atau sama dengan batas ini akan memicu banner peringatan restock.
+                </p>
+              </div>
+
+              <div className="p-5 border-t border-outline-variant/30 flex items-center justify-end gap-3 bg-surface-container-lowest">
+                <button
+                  type="button"
+                  onClick={() => setIsBulkMinStockModalOpen(false)}
+                  disabled={isUpdatingBulkMinStock}
+                  className="px-5 py-2.5 rounded-lg text-primary font-label-lg hover:bg-primary/5 transition-colors disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingBulkMinStock}
+                  className="flex items-center gap-2 bg-primary text-on-primary px-5 py-2.5 rounded-lg font-label-lg shadow hover:bg-primary/90 transition-colors disabled:opacity-50"
+                >
+                  {isUpdatingBulkMinStock ? 'Menyimpan...' : 'Simpan'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
