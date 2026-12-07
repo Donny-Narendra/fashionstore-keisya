@@ -60,6 +60,11 @@ export async function fetchAllProductsPaged(): Promise<Produk[]> {
     stock: Number(p.stock ?? 0),
     min_stock_alert: Number(p.min_stock_alert ?? 5),
     is_active: Boolean(p.is_active),
+    is_cashier_entry: Boolean(p.is_cashier_entry),
+    cashier_initial_stock:
+      p.cashier_initial_stock !== undefined && p.cashier_initial_stock !== null
+        ? Number(p.cashier_initial_stock)
+        : null,
   }));
 }
 
@@ -227,4 +232,59 @@ export async function updateProductSellPriceFromPos(
       sell_price: validPrice,
     }),
   });
+}
+
+export interface CashierEmergencyProductPayload {
+  sku: string;
+  name: string;
+  unit: string;
+  sell_price: number;
+  initial_stock: number;
+  note?: string;
+}
+
+/**
+ * Mendaftarkan produk baru secara darurat oleh kasir di halaman POS.
+ * Harga beli diset sementara Rp 0, stok awal dikunci sesuai input awal,
+ * dan flag `is_cashier_entry = true` dibuat agar admin menerima notifikasi.
+ */
+export async function createCashierEmergencyProduct(
+  payload: CashierEmergencyProductPayload
+): Promise<Produk> {
+  const sku = String(payload.sku ?? '').trim();
+  const name = String(payload.name ?? '').trim();
+  const unit = String(payload.unit ?? '').trim() || 'pcs';
+  const sellPrice = Math.round(Number(payload.sell_price));
+  const initialStock = Math.trunc(Number(payload.initial_stock));
+
+  if (!sku || !name) {
+    throw new Error('Barcode/SKU dan Nama Barang wajib diisi.');
+  }
+
+  if (!Number.isFinite(sellPrice) || sellPrice < 0 || sellPrice > 100000000) {
+    throw new Error('Harga jual harus bernilai antara Rp 0 hingga Rp 100.000.000.');
+  }
+
+  if (!Number.isFinite(initialStock) || initialStock < 1 || initialStock > 100000) {
+    throw new Error('Jumlah awal di rak wajib diisi minimal 1 unit (maksimal 100.000).');
+  }
+
+  const res = await apiFetch<{ product: Produk }>('/api/products', {
+    method: 'POST',
+    body: JSON.stringify({
+      sku,
+      name,
+      unit,
+      buy_price: 0,
+      sell_price: sellPrice,
+      stock: initialStock,
+      initial_stock: initialStock,
+      min_stock_alert: 5,
+      is_active: true,
+      is_cashier_entry: true,
+      cashier_entry_note: payload.note?.trim() || null,
+    }),
+  });
+
+  return res.product;
 }

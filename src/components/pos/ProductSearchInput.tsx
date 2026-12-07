@@ -14,18 +14,20 @@ interface ProductSearchInputProps {
     sku?: string;
   }) => void;
   onOpenCamera: () => void;
+  onOpenNewProduct?: (prefillSku?: string) => void;
   searchRef: React.Ref<HTMLInputElement>;
   disabled?: boolean;
 }
 
-export default function ProductSearchInput({ products = [], onSelectProduct, onOpenCamera, searchRef, disabled = false }: ProductSearchInputProps) {
+export default function ProductSearchInput({ products = [], onSelectProduct, onOpenCamera, onOpenNewProduct, searchRef, disabled = false }: ProductSearchInputProps) {
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const filtered = query.length > 0 
-    ? products.filter(p => p.name.toLowerCase().includes(query.toLowerCase()) || p.sku.includes(query))
+  const trimmedQuery = query.trim();
+  const filtered = trimmedQuery.length > 0 
+    ? products.filter(p => p.name.toLowerCase().includes(trimmedQuery.toLowerCase()) || p.sku.toLowerCase().includes(trimmedQuery.toLowerCase()))
     : [];
 
   useEffect(() => {
@@ -53,6 +55,11 @@ export default function ProductSearchInput({ products = [], onSelectProduct, onO
         handleSelect(filtered[activeIndex]);
       } else if (filtered.length === 1) {
         handleSelect(filtered[0]);
+      } else if (filtered.length === 0 && trimmedQuery.length > 0 && onOpenNewProduct) {
+        onOpenNewProduct(trimmedQuery);
+        setQuery('');
+        setIsOpen(false);
+        setActiveIndex(-1);
       }
     } else if (e.key === 'Escape') {
       setIsOpen(false);
@@ -111,6 +118,7 @@ export default function ProductSearchInput({ products = [], onSelectProduct, onO
           </div>
         </div>
         <button 
+          type="button"
           disabled={disabled}
           className={`px-4 py-3 bg-surface-container-low hover:bg-surface-container text-primary font-title-sm border border-outline-variant/60 rounded-lg flex items-center justify-center gap-2 transition-colors shrink-0 ${
             disabled ? 'opacity-50 cursor-not-allowed' : ''
@@ -122,7 +130,56 @@ export default function ProductSearchInput({ products = [], onSelectProduct, onO
           <span className="material-symbols-outlined text-secondary text-[20px]">photo_camera</span>
           <span>Scan Kamera</span>
         </button>
+        {onOpenNewProduct && (
+          <button
+            type="button"
+            disabled={disabled}
+            className={`px-4 py-3 bg-amber-50 hover:bg-amber-100 text-amber-900 font-title-sm border border-amber-300 rounded-lg flex items-center justify-center gap-1.5 transition-colors shrink-0 ${
+              disabled ? 'opacity-50 cursor-not-allowed' : ''
+            }`}
+            onClick={() => {
+              if (!disabled) onOpenNewProduct(trimmedQuery);
+            }}
+            title="Tambah barang baru darurat yang belum ada di katalog"
+          >
+            <span className="material-symbols-outlined text-amber-700 text-[20px]">add_box</span>
+            <span>+ Input Barang Baru</span>
+          </button>
+        )}
       </div>
+
+      {isOpen && trimmedQuery.length > 0 && filtered.length === 0 && (
+        <div className="absolute left-3 right-3 top-full mt-1.5 bg-surface-container-lowest border border-amber-300 rounded-xl shadow-xl z-20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <span className="material-symbols-outlined text-amber-600 text-[22px] shrink-0 mt-0.5">search_off</span>
+            <div>
+              <p className="text-title-sm font-semibold text-on-surface">
+                Produk &apos;{trimmedQuery}&apos; tidak ditemukan di katalog
+              </p>
+              <p className="text-body-sm text-on-surface-variant">
+                Pastikan barcode/SKU benar atau daftarkan langsung sebagai barang baru darurat.
+              </p>
+            </div>
+          </div>
+          {onOpenNewProduct && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => {
+                if (disabled) return;
+                onOpenNewProduct(trimmedQuery);
+                setQuery('');
+                setIsOpen(false);
+                setActiveIndex(-1);
+              }}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-label-lg font-semibold flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[18px]">add_box</span>
+              <span>+ Input Barang Baru</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {isOpen && filtered.length > 0 && (
         <div className="absolute left-3 right-3 top-full mt-1.5 bg-surface-container-lowest border border-outline-variant rounded-xl shadow-xl z-20 overflow-hidden divide-y divide-outline-variant/30">

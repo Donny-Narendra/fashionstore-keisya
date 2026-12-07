@@ -345,6 +345,11 @@ export interface Produk {
   stock: number;
   min_stock_alert: number;
   is_active: boolean;
+  is_cashier_entry?: boolean;
+  cashier_initial_stock?: number | null;
+  cashier_entry_note?: string | null;
+  cashier_entered_by?: string | null;
+  cashier_entered_at?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -360,6 +365,11 @@ export async function getProduk(): Promise<Produk[]> {
     stock: Number(p.stock ?? 0),
     min_stock_alert: Number(p.min_stock_alert ?? 5),
     is_active: Boolean(p.is_active),
+    is_cashier_entry: Boolean(p.is_cashier_entry),
+    cashier_initial_stock:
+      p.cashier_initial_stock !== undefined && p.cashier_initial_stock !== null
+        ? Number(p.cashier_initial_stock)
+        : null,
   }));
 }
 

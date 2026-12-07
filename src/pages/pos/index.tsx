@@ -12,6 +12,7 @@ import ParkedTransactionsModal from '../../components/pos/ParkedTransactionsModa
 import BukaKasirModal from '../../components/pos/BukaKasirModal';
 import TutupKasirModal from '../../components/pos/TutupKasirModal';
 import EditItemPriceModal from '../../components/pos/EditItemPriceModal';
+import CashierNewProductModal from '../../components/pos/CashierNewProductModal';
 import OperatorOpnameDrawer from '../../components/pos/OperatorOpnameDrawer';
 import { processCheckout } from '../../services/posCheckoutService';
 import { getMemberFinancials, MemberFinancials } from '../../services/posCreditService';
@@ -59,6 +60,10 @@ export default function POSPage() {
   const [activeItemForQty, setActiveItemForQty] = useState<Omit<CartItem, 'qty'> | null>(null);
   const [qtyModalMode, setQtyModalMode] = useState<'add' | 'edit'>('add');
   const [editingPriceItem, setEditingPriceItem] = useState<CartItem | null>(null);
+  const [newProductModal, setNewProductModal] = useState<{ isOpen: boolean; prefillSku: string }>({
+    isOpen: false,
+    prefillSku: '',
+  });
   const [lastPayment, setLastPayment] = useState<any>(null);
   const [lastSaleNumber, setLastSaleNumber] = useState<string | null>(null);
   const [koperasiProfile, setKoperasiProfile] = useState<KoperasiProfile | null>(null);
@@ -319,7 +324,7 @@ export default function POSPage() {
   useEffect(() => {
     const handleGlobalKeydown = (e: KeyboardEvent) => {
       // Don't trigger if a modal is open
-      if (editingPriceItem || modals.qty || modals.camera || modals.receipt || modals.splitPayment || modals.parked || modals.bukaKasir || modals.tutupKasir || modals.opname) return;
+      if (editingPriceItem || newProductModal.isOpen || modals.qty || modals.camera || modals.receipt || modals.splitPayment || modals.parked || modals.bukaKasir || modals.tutupKasir || modals.opname) return;
       
       if (e.key === 'F1') {
         e.preventDefault();
@@ -373,7 +378,16 @@ export default function POSPage() {
     };
     window.addEventListener('keydown', handleGlobalKeydown);
     return () => window.removeEventListener('keydown', handleGlobalKeydown);
-  }, [modals, editingPriceItem, cart, activeShift, handleHoldTransaction, showToast, selectedMember]);
+  }, [modals, editingPriceItem, newProductModal.isOpen, cart, activeShift, handleHoldTransaction, showToast, selectedMember]);
+
+  const openNewProductModal = useCallback((prefillSku = '') => {
+    if (!activeShift) {
+      showToast('Harap buka shift kasir terlebih dahulu.', 'warning');
+      setModals(m => ({ ...m, bukaKasir: true }));
+      return;
+    }
+    setNewProductModal({ isOpen: true, prefillSku });
+  }, [activeShift, showToast]);
 
   const handleSelectProduct = (product: Omit<CartItem, 'qty'>) => {
     if (!activeShift) {
@@ -540,6 +554,7 @@ export default function POSPage() {
               searchRef={searchInputRef}
               disabled={!activeShift}
               onSelectProduct={handleSelectProduct}
+              onOpenNewProduct={openNewProductModal}
               onOpenCamera={() => {
                 if (!activeShift) {
                   showToast('Harap buka shift kasir terlebih dahulu.', 'warning');
@@ -649,7 +664,8 @@ export default function POSPage() {
               id: product.id,
             });
           } else {
-            showToast('Produk tidak ditemukan dalam katalog!', 'warning');
+            showToast(`SKU "${text}" belum terdaftar. Silakan input barang baru.`, 'warning');
+            openNewProductModal(text);
           }
         }}
       />
@@ -761,6 +777,50 @@ export default function POSPage() {
           loadProductCatalog();
         }}
       />
+      <CashierNewProductModal
+        isOpen={newProductModal.isOpen}
+        initialSku={newProductModal.prefillSku}
+        onClose={() => {
+          setNewProductModal({ isOpen: false, prefillSku: '' });
+          setTimeout(() => searchInputRef.current?.focus(), 100);
+        }}
+        onCreated={(createdProduct) => {
+          setNewProductModal({ isOpen: false, prefillSku: '' });
+          setProducts(prev => [createdProduct, ...prev.filter(p => p.id !== createdProduct.id)]);
+          loadProductCatalog();
+          setCart(prev => {
+            const existingIdx = prev.findIndex(
+              item => item.id === createdProduct.id || item.barcode === createdProduct.sku
+            );
+            if (existingIdx >= 0) {
+              const next = [...prev];
+              next[existingIdx] = { ...next[existingIdx], qty: next[existingIdx].qty + 1 };
+              return next;
+            }
+            return [
+              ...prev,
+              {
+                id: createdProduct.id,
+                product_id: createdProduct.id,
+                barcode: createdProduct.sku,
+                sku: createdProduct.sku,
+                name: createdProduct.name,
+                unit: createdProduct.unit || 'pcs',
+                price: Number(createdProduct.sell_price || 0),
+                buy_price: Number(createdProduct.buy_price || 0),
+                stock: Number(createdProduct.stock || 0),
+                qty: 1,
+              },
+            ];
+          });
+          showToast(
+            `Barang baru "${createdProduct.name}" (${createdProduct.sku}) ditambahkan ke keranjang & notifikasi dikirim ke Admin.`,
+            'success'
+          );
+          setTimeout(() => searchInputRef.current?.focus(), 100);
+        }}
+      />
+
       {/* Drawer Tugas Cek Fisik Harian (Blind Count) */}
       {canAccessOpname && (
         <OperatorOpnameDrawer
