@@ -1,0 +1,32 @@
+# GSD State Files
+.gsd/ARCHITECTURE.md
+.gsd/DECISIONS.md
+.gsd/JOURNAL.md
+.gsd/ROADMAP.md
+.gsd/SPEC.md
+.gsd/STACK.md
+.gsd/STATE.md
+.gsd/TODO.md
+
+# OS generated
+Thumbs.db
+.DS_Store
+
+
+# Abaikan hasil build produksi
+dist/
+dist-ssr/
+
+# Abaikan cache internal alat pengujian dan bundler
+node_modules/
+.vite/
+.vitest/
+
+# Environment & Wrangler secrets
+.env
+.env.local
+.wrangler/
+.dev.vars
+
+# Local IDE / Gemini configuration
+.gemini/

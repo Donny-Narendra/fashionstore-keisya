@@ -1,0 +1,1051 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiFetch } from '../lib/apiClient';
+import { getNextCompactRegister } from '../utils/receiptGenerator';
+
+interface MockTables {
+  anggota: any[];
+  deposit_types: any[];
+  member_deposits: any[];
+  deposit_transactions: any[];
+  savings_rate_tiers: any[];
+  loans: any[];
+  loan_schedules: any[];
+  loan_repayments: any[];
+  cash_flow: any[];
+  system_settings: any[];
+  koperasi_profile: any[];
+}
+
+const insertedLog: { table: string; payload: any }[] = [];
+const updatedLog: { table: string; payload: any; filters: Record<string, any> }[] = [];
+const depositBatchCalls: any[] = [];
+const loanRepaymentCalls: any[] = [];
+let directCashFlowPostCount = 0;
+
+let tables: MockTables;
+
+function resetTables(overrides: Partial<MockTables> = {}) {
+  insertedLog.length = 0;
+  updatedLog.length = 0;
+  depositBatchCalls.length = 0;
+  loanRepaymentCalls.length = 0;
+  directCashFlowPostCount = 0;
+  tables = {
+    anggota: [
+      {
+        id: 'mem-1',
+        nama: 'Budi Santoso',
+        nrp: '88010023',
+        tanggal_lahir: '1985-05-20',
+        created_at: '2026-11-05T08:00:00Z',
+      },
+    ],
+    deposit_types: [
+      { id: 'dt-pokok', code: 'POKOK', name: 'Simpanan Pokok', default_amount: 500000, is_active: true },
+      { id: 'dt-wajib', code: 'WAJIB', name: 'Simpanan Wajib', default_amount: 200000, is_active: true },
+      { id: 'dt-belanja', code: 'BELANJA', name: 'Simpanan Belanja', default_amount: 25000, is_active: true },
+      { id: 'dt-lebaran', code: 'LEBARAN', name: 'Simpanan Lebaran', default_amount: 50000, is_active: true },
+    ],
+    member_deposits: [
+      { id: 'md-pokok', member_id: 'mem-1', deposit_type_id: 'dt-pokok', balance: 200000 },
+      { id: 'md-wajib', member_id: 'mem-1', deposit_type_id: 'dt-wajib', balance: 50000 },
+      { id: 'md-belanja', member_id: 'mem-1', deposit_type_id: 'dt-belanja', balance: 25000 },
+      { id: 'md-lebaran', member_id: 'mem-1', deposit_type_id: 'dt-lebaran', balance: 50000 },
+    ],
+    deposit_transactions: [
+      {
+        id: 'tx-pokok-init',
+        member_deposit_id: 'md-pokok',
+        transaction_type: 'deposit',
+        amount: 200000,
+        for_month: null,
+        for_year: null,
+        description: 'Saldo Awal Simpanan (Aktif sejak 2026-10-01)',
+      },
+      {
+        id: 'tx-wajib-okt-partial',
+        member_deposit_id: 'md-wajib',
+        transaction_type: 'deposit',
+        amount: 50000,
+        for_month: 10,
+        for_year: 2026,
+        description: 'Setoran Simpanan Wajib (Okt 2026)',
+      },
+      {
+        id: 'tx-belanja-okt',
+        member_deposit_id: 'md-belanja',
+        transaction_type: 'deposit',
+        amount: 25000,
+        for_month: 10,
+        for_year: 2026,
+        description: 'Setoran Simpanan Belanja (Okt 2026)',
+      },
+      {
+        id: 'tx-lebaran-okt',
+        member_deposit_id: 'md-lebaran',
+        transaction_type: 'deposit',
+        amount: 50000,
+        for_month: 10,
+        for_year: 2026,
+        description: 'Setoran Simpanan Lebaran (Okt 2026)',
+      },
+    ],
+    savings_rate_tiers: [
+      {
+        id: 'tier-wajib',
+        deposit_type_code: 'WAJIB',
+        start_year: 2025,
+        start_month: 11,
+        end_year: null,
+        end_month: null,
+        monthly_rate: 200000,
+      },
+      {
+        id: 'tier-belanja',
+        deposit_type_code: 'BELANJA',
+        start_year: 2020,
+        start_month: 1,
+        end_year: null,
+        end_month: null,
+        monthly_rate: 25000,
+      },
+      {
+        id: 'tier-lebaran',
+        deposit_type_code: 'LEBARAN',
+        start_year: 2020,
+        start_month: 1,
+        end_year: null,
+        end_month: null,
+        monthly_rate: 50000,
+      },
+    ],
+    loans: [
+      {
+        id: 'loan-1',
+        member_id: 'mem-1',
+        loan_type_name: 'Pinjaman Reguler',
+        status: 'active',
+        tenor: 6,
+        sisa_pinjaman: 3000000,
+      },
+    ],
+    loan_schedules: [
+      {
+        id: 'sched-sep-precutoff',
+        loan_id: 'loan-1',
+        period_number: 1,
+        due_date: '2026-09-15',
+        total_amount: 1000000,
+        paid_amount: 0,
+        status: 'unpaid',
+      },
+      {
+        id: 'sched-okt',
+        loan_id: 'loan-1',
+        period_number: 2,
+        due_date: '2026-10-15',
+        total_amount: 1000000,
+        paid_amount: 0,
+        status: 'unpaid',
+      },
+      {
+        id: 'sched-nov',
+        loan_id: 'loan-1',
+        period_number: 3,
+        due_date: '2026-11-15',
+        total_amount: 1000000,
+        paid_amount: 200000,
+        status: 'partial',
+      },
+      {
+        id: 'sched-des-future',
+        loan_id: 'loan-1',
+        period_number: 4,
+        due_date: '2026-12-15',
+        total_amount: 1000000,
+        paid_amount: 0,
+        status: 'unpaid',
+      },
+    ],
+    loan_repayments: [],
+    cash_flow: [],
+    system_settings: [
+      { setting_key: 'initial_savings_effective_date', setting_value: '2026-10-01' },
+      { setting_key: 'initial_loans_effective_date', setting_value: '2026-10-01' },
+    ],
+    koperasi_profile: [
+      {
+        id: 1,
+        nama_koperasi: 'PRIMKOPPOL RESOR KUPANG',
+        alamat: 'Jl. Bhayangkara No. 1 Kupang',
+        telepon: '0380-123456',
+        terminal_name: 'KASIR-01',
+        footer_notes: 'Terima kasih atas partisipasi Anda',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function installApiFetchRouter() {
+  vi.mocked(apiFetch).mockImplementation(async (rawUrl: string, options?: RequestInit) => {
+    const parsedUrl = new URL(rawUrl, 'http://localhost');
+    const pathname = parsedUrl.pathname;
+    const method = (options?.method || 'GET').toUpperCase();
+    const body =
+      typeof options?.body === 'string' && options.body ? JSON.parse(options.body) : null;
+
+    if (pathname.startsWith('/api/members/') && method === 'GET') {
+      const memberId = decodeURIComponent(pathname.slice('/api/members/'.length));
+      const member = tables.anggota.find((m) => m.id === memberId) || null;
+      if (!member) {
+        throw new Error('Data anggota tidak ditemukan');
+      }
+      return { member, deposits: tables.member_deposits.filter((d) => d.member_id === memberId) };
+    }
+
+    if (pathname === '/api/members' && method === 'GET') {
+      return { members: tables.anggota };
+    }
+
+    if (pathname === '/api/deposits/types' && method === 'GET') {
+      return { types: tables.deposit_types };
+    }
+
+    if (pathname === '/api/deposits' && method === 'GET') {
+      const memberId = parsedUrl.searchParams.get('member_id') || '';
+      const accounts = memberId
+        ? tables.member_deposits.filter((a) => a.member_id === memberId)
+        : tables.member_deposits;
+      const accountIds = new Set(accounts.map((a) => a.id));
+      const transactions = memberId
+        ? tables.deposit_transactions.filter((t) => accountIds.has(t.member_deposit_id))
+        : tables.deposit_transactions;
+      return {
+        accounts,
+        transactions,
+        types: tables.deposit_types,
+      };
+    }
+
+    if (pathname === '/api/deposits/rates' && method === 'GET') {
+      return {
+        tiers: tables.savings_rate_tiers,
+        memberRates: [],
+      };
+    }
+
+    if (pathname === '/api/system-settings' && method === 'GET') {
+      const key = parsedUrl.searchParams.get('key') || '';
+      const matched = tables.system_settings.find(
+        (s) => (s.key ?? s.setting_key) === key
+      );
+      const val = matched ? (matched.value ?? matched.setting_value ?? null) : null;
+      return { key, value: val, setting: matched ? { key, value: val } : null };
+    }
+
+    if (pathname === '/api/loans' && method === 'GET') {
+      const memberId = parsedUrl.searchParams.get('member_id') || '';
+      const statusParam = (parsedUrl.searchParams.get('status') || '').toUpperCase();
+      let loans = [...tables.loans];
+      if (memberId) {
+        loans = loans.filter((l) => l.member_id === memberId);
+      }
+      if (statusParam === 'ACTIVE') {
+        loans = loans.filter((l) =>
+          ['active', 'approved', 'berjalan', 'disbursed'].includes(
+            String(l.status || '').toLowerCase()
+          )
+        );
+      }
+      return { loans };
+    }
+
+    if (pathname.startsWith('/api/loans/') && pathname !== '/api/loans/repayments' && method === 'GET') {
+      const loanId = decodeURIComponent(pathname.slice('/api/loans/'.length));
+      const loan = tables.loans.find((l) => l.id === loanId) || null;
+      const schedules = tables.loan_schedules
+        .filter((s) => s.loan_id === loanId)
+        .sort((a, b) => Number(a.period_number || 0) - Number(b.period_number || 0));
+      const repayments = tables.loan_repayments.filter((r) => r.loan_id === loanId);
+      return { loan, schedules, repayments };
+    }
+
+    if (pathname === '/api/registers/next' && method === 'GET') {
+      const prefix = (parsedUrl.searchParams.get('prefix') || 'KS') as any;
+      const dateParam = parsedUrl.searchParams.get('date') || undefined;
+      const existing = tables.deposit_transactions.map((t) => t.reference_no);
+      return { code: getNextCompactRegister(prefix, existing, dateParam) };
+    }
+
+    if (pathname === '/api/deposits/transactions' && method === 'POST') {
+      depositBatchCalls.push(body);
+      const entries: any[] = Array.isArray(body?.items) ? body.items : [body];
+      const createdTxs: any[] = [];
+      for (const entry of entries) {
+        let accountId = entry.member_deposit_id;
+        if (!accountId && entry.member_id && entry.deposit_type_id) {
+          let acc = tables.member_deposits.find(
+            (a) => a.member_id === entry.member_id && a.deposit_type_id === entry.deposit_type_id
+          );
+          if (!acc) {
+            acc = {
+              id: `md-auto-${tables.member_deposits.length + 1}`,
+              member_id: entry.member_id,
+              deposit_type_id: entry.deposit_type_id,
+              balance: 0,
+            };
+            tables.member_deposits.push(acc);
+          }
+          accountId = acc.id;
+        }
+
+        const txId = `deposit_transactions-${tables.deposit_transactions.length + 1}`;
+        const txRow = {
+          id: txId,
+          ...entry,
+          member_deposit_id: accountId,
+          created_by: entry.created_by ?? 'cashier-1',
+        };
+        tables.deposit_transactions.push(txRow);
+        createdTxs.push(txRow);
+        insertedLog.push({ table: 'deposit_transactions', payload: txRow });
+
+        const acc = tables.member_deposits.find((a) => a.id === accountId);
+        if (acc) {
+          acc.balance = Number(acc.balance || 0) + Number(entry.amount || 0);
+        }
+
+        if (body?.record_cash_flow !== false && entry.record_cash_flow !== false) {
+          const cfRow = {
+            id: `cf-${tables.cash_flow.length + 1}`,
+            direction: 'in',
+            amount: Number(entry.amount || 0),
+            category: entry.category || 'SIMPANAN',
+            reference_id: txId,
+            description: entry.cash_flow_description || entry.description,
+            transaction_date: entry.transaction_date,
+          };
+          tables.cash_flow.push(cfRow);
+          insertedLog.push({ table: 'cash_flow', payload: cfRow });
+        }
+      }
+      return { success: true, transactions: createdTxs };
+    }
+
+    if (pathname === '/api/loans/repayments' && method === 'POST') {
+      loanRepaymentCalls.push(body);
+      const loan = tables.loans.find((l) => l.id === body.loan_id);
+      const sched = tables.loan_schedules.find((s) => s.id === body.schedule_id);
+      const amountPaid = Number(body.amount_paid || 0);
+
+      if (sched) {
+        const targetAmt = Number(sched.target_amount ?? sched.total_amount ?? 0);
+        sched.paid_amount = Number(sched.paid_amount || 0) + amountPaid;
+        sched.status = sched.paid_amount >= targetAmt ? 'paid' : 'partial';
+        updatedLog.push({
+          table: 'loan_schedules',
+          payload: { paid_amount: sched.paid_amount, status: sched.status },
+          filters: { id: sched.id },
+        });
+      }
+
+      const dueDateStr = String(sched?.due_date || body.transaction_date || '');
+      const ymMatch = dueDateStr.match(/^(\d{4})-(\d{1,2})/);
+      const periodYear = ymMatch ? Number(ymMatch[1]) : null;
+      const periodMonth = ymMatch ? Number(ymMatch[2]) : null;
+      const repId = `loan_repayments-${tables.loan_repayments.length + 1}`;
+      const repRow = {
+        id: repId,
+        loan_id: body.loan_id,
+        schedule_id: body.schedule_id,
+        amount_paid: amountPaid,
+        payment_method: body.payment_method || 'tunai',
+        receipt_number: body.receipt_number || null,
+        period_year: periodYear,
+        period_month: periodMonth,
+        transaction_date: body.transaction_date,
+        notes: body.notes || null,
+      };
+      tables.loan_repayments.push(repRow);
+      insertedLog.push({ table: 'loan_repayments', payload: repRow });
+
+      if (loan) {
+        const allScheds = tables.loan_schedules.filter((s) => s.loan_id === loan.id);
+        const allPaid = allScheds.length > 0 && allScheds.every((s) => s.status === 'paid');
+        loan.sisa_pinjaman = allPaid
+          ? 0
+          : Math.max(0, Number(loan.sisa_pinjaman || 0) - amountPaid);
+        loan.status = allPaid ? 'paid' : 'active';
+      }
+
+      if (body.record_cash_flow !== false) {
+        const cfRow = {
+          id: `cf-${tables.cash_flow.length + 1}`,
+          direction: 'in',
+          amount: amountPaid,
+          category: 'loan_repayment',
+          reference_id: repId,
+          description: `Angsuran Pinjaman — ${body.notes || ''}`,
+          transaction_date: body.transaction_date,
+        };
+        tables.cash_flow.push(cfRow);
+        insertedLog.push({ table: 'cash_flow', payload: cfRow });
+      }
+
+      return { success: true, repaymentId: repId };
+    }
+
+    if (pathname === '/api/cash-flow' && method === 'POST') {
+      directCashFlowPostCount += 1;
+      return { success: true };
+    }
+
+    throw new Error(`Unhandled mocked apiFetch: ${method} ${rawUrl}`);
+  });
+}
+
+vi.mock('../lib/apiClient', () => ({
+  apiFetch: vi.fn(),
+}));
+
+vi.mock('./depositManagementService', () => ({
+  ensureMandatoryDepositsAndEnroll: vi.fn(async () => undefined),
+}));
+
+vi.mock('./savingsRateService', async () => {
+  const actual = await vi.importActual<typeof import('./savingsRateService')>('./savingsRateService');
+  return {
+    ...actual,
+    getActivePokokTariff: vi.fn(async () => 500000),
+    getRateTiers: vi.fn(async () => tables.savings_rate_tiers),
+  };
+});
+
+vi.mock('./loanMatrixService', async () => {
+  const actual = await vi.importActual<typeof import('./loanMatrixService')>('./loanMatrixService');
+  return {
+    ...actual,
+    getInitialLoansCutOffDate: vi.fn(async () => '2026-10-01'),
+  };
+});
+
+vi.mock('./settingsService', async () => {
+  const actual = await vi.importActual<typeof import('./settingsService')>('./settingsService');
+  return {
+    ...actual,
+    getKoperasiProfile: vi.fn(async () => tables.koperasi_profile[0]),
+  };
+});
+
+import {
+  calculateMemberCumulativeBills,
+  getSetoranPaymentMethodLabel,
+  processMemberPayment,
+} from './setoranService';
+
+describe('setoranService — Cumulative Arrears & FIFO Settlement', () => {
+  beforeEach(() => {
+    resetTables();
+    vi.clearAllMocks();
+    installApiFetchRouter();
+  });
+
+  it('aggregates post-cut-off arrears (Oct 2026) and current period (Nov 2026) accurately despite Nov created_at', async () => {
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+
+    expect(summary.savingsCutoffDate).toBe('2026-10-01');
+    expect(summary.loansCutoffDate).toBe('2026-10-01');
+
+    // 1. Pokok deficit: 500k - 200k = 300k
+    const pokok = summary.items.find((i) => i.code === 'POKOK');
+    expect(pokok).toBeDefined();
+    expect(pokok!.totalDue).toBe(300000);
+
+    // 2. Wajib: Oct 2026 remaining (200k - 50k = 150k Tunggakan) + Nov 2026 (200k Bulan Ini) = 350k
+    const wajib = summary.items.find((i) => i.code === 'WAJIB');
+    expect(wajib).toBeDefined();
+    expect(wajib!.totalDue).toBe(350000);
+    expect(wajib!.arrearsAmount).toBe(150000);
+    expect(wajib!.currentMonthAmount).toBe(200000);
+    expect(wajib!.unpaidMonths).toHaveLength(2);
+    expect(wajib!.unpaidMonths[0]).toMatchObject({
+      year: 2026,
+      month: 10,
+      label: 'Okt 2026',
+      remaining: 150000,
+      isArrears: true,
+      statusLabel: 'Tunggakan',
+    });
+    expect(wajib!.unpaidMonths[1]).toMatchObject({
+      year: 2026,
+      month: 11,
+      label: 'Nov 2026',
+      remaining: 200000,
+      isArrears: false,
+      statusLabel: 'Bulan Ini',
+    });
+
+    // 3. Belanja (25k Nov) & Lebaran (50k Nov)
+    const belanja = summary.items.find((i) => i.code === 'BELANJA');
+    expect(belanja!.totalDue).toBe(25000);
+    expect(belanja!.arrearsAmount).toBe(0);
+
+    const lebaran = summary.items.find((i) => i.code === 'LEBARAN');
+    expect(lebaran!.totalDue).toBe(50000);
+
+    // 4. Loan: excludes Sep 2026 pre-cutoff and Dec 2026 future; includes Oct (1.0M) + Nov partial (800k) = 1.8M
+    const loan = summary.items.find((i) => i.category === 'loan');
+    expect(loan).toBeDefined();
+    expect(loan!.totalDue).toBe(1800000);
+    expect(loan!.arrearsAmount).toBe(1000000);
+    expect(loan!.currentMonthAmount).toBe(800000);
+    expect(loan!.unpaidMonths.map((m) => m.scheduleId)).toEqual(['sched-okt', 'sched-nov']);
+  });
+
+  it('allocates partial savings payment chronologically (FIFO) and records transfer_bank payment_method & cash_flow', async () => {
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+    const wajib = summary.items.find((i) => i.code === 'WAJIB')!;
+
+    // Pay Rp 250.000 against Okt (150k remaining) + Nov (200k remaining)
+    const receipt = await processMemberPayment({
+      member: summary.member,
+      items: [{ item: wajib, payAmount: 250000 }],
+      paymentMethod: 'transfer_bank',
+      cashierId: 'cashier-1',
+      cashierName: 'Siti Kasir',
+      selectedYear: 2026,
+      selectedMonth: 11,
+    });
+
+    expect(receipt.receiptNo).toMatch(/^KS\d{4}-\d{4}$/);
+    expect(receipt.paymentMethod).toBe('transfer_bank');
+    expect(receipt.paymentMethodLabel).toBe('Transfer Bank');
+    expect(receipt.totalPaid).toBe(250000);
+    expect(receipt.koperasiProfile.nama_koperasi).toBe('PRIMKOPPOL RESOR KUPANG');
+
+    // Should split across 2 rows: Oct 2026 (150k) first, then Nov 2026 (100k) via POST /api/deposits/transactions
+    expect(depositBatchCalls).toHaveLength(1);
+    const txInserts = insertedLog.filter((l) => l.table === 'deposit_transactions');
+    expect(txInserts).toHaveLength(2);
+
+    expect(txInserts[0].payload).toMatchObject({
+      member_deposit_id: 'md-wajib',
+      transaction_type: 'deposit',
+      amount: 150000,
+      for_month: 10,
+      for_year: 2026,
+      reference_no: receipt.receiptNo,
+      payment_method: 'transfer_bank',
+      created_by: 'cashier-1',
+    });
+
+    expect(txInserts[1].payload).toMatchObject({
+      member_deposit_id: 'md-wajib',
+      transaction_type: 'deposit',
+      amount: 100000,
+      for_month: 11,
+      for_year: 2026,
+      reference_no: receipt.receiptNo,
+      payment_method: 'transfer_bank',
+      created_by: 'cashier-1',
+    });
+
+    expect(receipt.lines).toHaveLength(2);
+    expect(receipt.lines[0]).toMatchObject({
+      periodLabel: 'Okt 2026',
+      allocationTag: 'Tunggakan',
+      amount: 150000,
+      remainingAfter: 0,
+    });
+    expect(receipt.lines[1]).toMatchObject({
+      periodLabel: 'Nov 2026',
+      allocationTag: 'Bulan Ini',
+      amount: 100000,
+      remainingAfter: 100000,
+    });
+
+    expect(directCashFlowPostCount).toBe(0);
+    const cashFlowInserts = insertedLog.filter((l) => l.table === 'cash_flow');
+    expect(cashFlowInserts).toHaveLength(2);
+    expect(cashFlowInserts[0].payload).toMatchObject({
+      direction: 'in',
+      amount: 150000,
+      category: 'SETORAN_ANGGOTA',
+      transaction_date: '2026-10-31',
+    });
+    expect(cashFlowInserts[0].payload.description).toBe(
+      `Setoran Anggota (Wajib) — Budi Santoso (88010023) - Transfer Bank [${receipt.receiptNo}]`
+    );
+    expect(cashFlowInserts[1].payload).toMatchObject({
+      direction: 'in',
+      amount: 100000,
+      category: 'SETORAN_ANGGOTA',
+      transaction_date: '2026-11-30',
+    });
+    expect(cashFlowInserts[1].payload.description).toBe(
+      `Setoran Anggota (Wajib) — Budi Santoso (88010023) - Transfer Bank [${receipt.receiptNo}]`
+    );
+  });
+
+  it('allocates FIFO loan schedules with tunai payment method, updates loan_schedules & sisa_pinjaman, and suffixes multi-row receipt_number', async () => {
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+    const loanItem = summary.items.find((i) => i.category === 'loan')!;
+
+    // Pay Rp 1.300.000 against Okt (1.000.000 due) + Nov (800.000 remaining due)
+    const receipt = await processMemberPayment({
+      member: summary.member,
+      items: [{ item: loanItem, payAmount: 1300000 }],
+      paymentMethod: 'tunai',
+      cashierId: 'cashier-1',
+      cashierName: 'Siti Kasir',
+      selectedYear: 2026,
+      selectedMonth: 11,
+    });
+
+    expect(receipt.paymentMethod).toBe('tunai');
+    expect(receipt.paymentMethodLabel).toBe('Tunai');
+    expect(receipt.totalPaid).toBe(1300000);
+
+    // Check loan_schedules statuses after update
+    const schedOkt = tables.loan_schedules.find((s) => s.id === 'sched-okt');
+    const schedNov = tables.loan_schedules.find((s) => s.id === 'sched-nov');
+    expect(schedOkt.paid_amount).toBe(1000000);
+    expect(schedOkt.status).toBe('paid');
+    expect(schedNov.paid_amount).toBe(500000); // 200k previously + 300k now
+    expect(schedNov.status).toBe('partial');
+
+    // Check loan_repayments inserts have unique receipt_number suffix, payment_method: 'tunai', and paid-period dates
+    const repaymentInserts = insertedLog.filter((l) => l.table === 'loan_repayments');
+    expect(repaymentInserts).toHaveLength(2);
+    expect(repaymentInserts[0].payload).toMatchObject({
+      loan_id: 'loan-1',
+      schedule_id: 'sched-okt',
+      amount_paid: 1000000,
+      payment_method: 'tunai',
+      receipt_number: `${receipt.receiptNo}-L1`,
+      period_year: 2026,
+      period_month: 10,
+      transaction_date: '2026-10-31',
+    });
+    expect(repaymentInserts[1].payload).toMatchObject({
+      loan_id: 'loan-1',
+      schedule_id: 'sched-nov',
+      amount_paid: 300000,
+      payment_method: 'tunai',
+      receipt_number: `${receipt.receiptNo}-L2`,
+      period_year: 2026,
+      period_month: 11,
+      transaction_date: '2026-11-30',
+    });
+
+    // Check loan remains active because Dec future schedule is still unpaid
+    const loanRow = tables.loans.find((l) => l.id === 'loan-1');
+    expect(loanRow.sisa_pinjaman).toBe(1700000); // 3.000.000 - 1.300.000
+    expect(loanRow.status).toBe('active');
+
+    const cashFlowInserts = insertedLog.filter((l) => l.table === 'cash_flow');
+    expect(cashFlowInserts).toHaveLength(2);
+    expect(cashFlowInserts[0].payload).toMatchObject({
+      amount: 1000000,
+      transaction_date: '2026-10-31',
+      category: 'loan_repayment',
+    });
+    expect(cashFlowInserts[1].payload).toMatchObject({
+      amount: 300000,
+      transaction_date: '2026-11-30',
+      category: 'loan_repayment',
+    });
+    expect(directCashFlowPostCount).toBe(0);
+  });
+
+  it('embeds canonical Setoran Anggota cash_flow_description per paid deposit type and omits zero-amount items without duplicate cash_flow POSTs', async () => {
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+    const pokok = summary.items.find((i) => i.code === 'POKOK')!;
+    const wajib = summary.items.find((i) => i.code === 'WAJIB')!;
+    const belanja = summary.items.find((i) => i.code === 'BELANJA')!;
+    const lebaran = summary.items.find((i) => i.code === 'LEBARAN')!;
+
+    const receipt1 = await processMemberPayment({
+      member: summary.member,
+      items: [
+        { item: lebaran, payAmount: lebaran.totalDue },
+        { item: belanja, payAmount: belanja.totalDue },
+        { item: wajib, payAmount: wajib.totalDue },
+      ],
+      paymentMethod: 'tunai',
+      cashierId: 'cashier-1',
+      cashierName: 'Siti Kasir',
+      selectedYear: 2026,
+      selectedMonth: 11,
+    });
+
+    expect(directCashFlowPostCount).toBe(0);
+    const cf1Nov = insertedLog.filter((l) => l.table === 'cash_flow' && l.payload.transaction_date === '2026-11-30');
+    expect(cf1Nov.map((c) => c.payload.description)).toEqual([
+      `Setoran Anggota (Lebaran) — Budi Santoso (88010023) - Tunai [${receipt1.receiptNo}]`,
+      `Setoran Anggota (Belanja) — Budi Santoso (88010023) - Tunai [${receipt1.receiptNo}]`,
+      `Setoran Anggota (Wajib) — Budi Santoso (88010023) - Tunai [${receipt1.receiptNo}]`,
+    ]);
+
+    // Reset and submit all four types plus a zero payAmount Pokok duplicate
+    resetTables();
+    installApiFetchRouter();
+    const summary2 = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+    const receipt2 = await processMemberPayment({
+      member: summary2.member,
+      items: [
+        { item: summary2.items.find((i) => i.code === 'LEBARAN')!, payAmount: 50000 },
+        { item: summary2.items.find((i) => i.code === 'BELANJA')!, payAmount: 25000 },
+        { item: summary2.items.find((i) => i.code === 'WAJIB')!, payAmount: 200000 },
+        { item: summary2.items.find((i) => i.code === 'POKOK')!, payAmount: 300000 },
+        { item: pokok, payAmount: 0 }, // Zero payAmount must not duplicate Pokok
+      ],
+      paymentMethod: 'transfer_bank',
+      cashierId: 'cashier-1',
+      cashierName: 'Siti Kasir',
+      selectedYear: 2026,
+      selectedMonth: 11,
+    });
+
+    expect(directCashFlowPostCount).toBe(0);
+    const txInserts2 = insertedLog.filter((l) => l.table === 'deposit_transactions');
+    expect(txInserts2).toHaveLength(5); // Lebaran Nov + Belanja Nov + Wajib (Okt arrears + Nov partial) + Pokok
+    expect(txInserts2.filter((t) => t.payload.transaction_date === '2026-11-30')).toHaveLength(4);
+    expect(txInserts2.filter((t) => t.payload.deposit_type_code === 'POKOK')).toHaveLength(1);
+    const cf2Nov = insertedLog.filter((l) => l.table === 'cash_flow' && l.payload.transaction_date === '2026-11-30');
+    expect(cf2Nov.map((c) => c.payload.description)).toEqual([
+      `Setoran Anggota (Lebaran) — Budi Santoso (88010023) - Transfer Bank [${receipt2.receiptNo}]`,
+      `Setoran Anggota (Belanja) — Budi Santoso (88010023) - Transfer Bank [${receipt2.receiptNo}]`,
+      `Setoran Anggota (Wajib) — Budi Santoso (88010023) - Transfer Bank [${receipt2.receiptNo}]`,
+      `Setoran Anggota (Pokok) — Budi Santoso (88010023) - Transfer Bank [${receipt2.receiptNo}]`,
+    ]);
+  });
+
+  it('rejects empty/zero payment amounts cleanly', async () => {
+    await expect(
+      processMemberPayment({
+        member: { id: 'mem-1', nama: 'Budi Santoso', nrp: '88010023' },
+        items: [],
+        paymentMethod: 'tunai',
+      })
+    ).rejects.toThrow(/nominal pembayaran lebih dari Rp 0/i);
+  });
+
+  it('excludes matrix-settled pre-paid future month (12/2026) from billing queue even if rate changed', async () => {
+    tables.deposit_transactions.push({
+      id: 'tx-dec-matrix',
+      member_deposit_id: 'md-wajib',
+      amount: 100000, // less than 200000 tariff, but settled via matrix
+      transaction_type: 'deposit',
+      for_month: 12,
+      for_year: 2026,
+      description: 'Setoran Matriks WAJIB Des 2026',
+      created_at: '2026-11-16T08:00:00Z',
+    });
+
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 12);
+    const wajibItem = summary.items.find((i) => i.code === 'WAJIB');
+    expect(wajibItem).toBeDefined();
+    expect(wajibItem!.unpaidMonths.some((m) => m.year === 2026 && m.month === 12)).toBe(false);
+  });
+
+  it('sends atomic batch deposit payload with SETORAN_ANGGOTA category to /api/deposits/transactions without duplicate /api/cash-flow POSTs', async () => {
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+    const wajib = summary.items.find((i) => i.code === 'WAJIB')!;
+
+    const receipt = await processMemberPayment({
+      member: summary.member,
+      items: [{ item: wajib, payAmount: 150000 }],
+      paymentMethod: 'tunai',
+      cashierId: 'cashier-1',
+      cashierName: 'Siti Kasir',
+      selectedYear: 2026,
+      selectedMonth: 11,
+    });
+
+    expect(directCashFlowPostCount).toBe(0);
+    expect(depositBatchCalls).toHaveLength(1);
+    expect(depositBatchCalls[0].items[0]).toMatchObject({
+      member_deposit_id: 'md-wajib',
+      member_id: 'mem-1',
+      deposit_type_code: 'WAJIB',
+      amount: 150000,
+      category: 'SETORAN_ANGGOTA',
+      reference_no: receipt.receiptNo,
+    });
+    expect(depositBatchCalls[0].items[0].cash_flow_description).toContain(`[${receipt.receiptNo}]`);
+
+    const cashFlowInserts = insertedLog.filter((l) => l.table === 'cash_flow');
+    expect(cashFlowInserts).toHaveLength(1);
+    expect(cashFlowInserts[0].payload.reference_id).toBe('deposit_transactions-5');
+    expect(cashFlowInserts[0].payload.description).toContain(`[${receipt.receiptNo}]`);
+  });
+
+  it('resolves 2026-01-01 fiscal cut-off from system_settings without clamping to 2026-03-01 and surfaces Jan & Feb 2026 arrears', async () => {
+    const wajibPaidJanNov = Array.from({ length: 11 }, (_, idx) => ({
+      id: `tx-wajib-${idx + 1}`,
+      member_deposit_id: 'md-wajib',
+      transaction_type: 'deposit',
+      amount: 200000,
+      for_month: idx + 1,
+      for_year: 2026,
+      description: `Setoran Simpanan Wajib (${idx + 1}/2026)`,
+    }));
+    const belanjaPaidMarNov = Array.from({ length: 9 }, (_, idx) => ({
+      id: `tx-belanja-${idx + 3}`,
+      member_deposit_id: 'md-belanja',
+      transaction_type: 'deposit',
+      amount: 50000,
+      for_month: idx + 3,
+      for_year: 2026,
+      description: `Setoran Simpanan Belanja (${idx + 3}/2026)`,
+    }));
+    const lebaranPaidMarNov = Array.from({ length: 9 }, (_, idx) => ({
+      id: `tx-lebaran-${idx + 3}`,
+      member_deposit_id: 'md-lebaran',
+      transaction_type: 'deposit',
+      amount: 200000,
+      for_month: idx + 3,
+      for_year: 2026,
+      description: `Setoran Simpanan Lebaran (${idx + 3}/2026)`,
+    }));
+
+    resetTables({
+      system_settings: [{ key: 'initial_savings_effective_date', value: '2026-01-01' }],
+      loans: [],
+      loan_schedules: [],
+      savings_rate_tiers: [
+        {
+          id: 'tier-wajib',
+          deposit_type_code: 'WAJIB',
+          start_year: 2026,
+          start_month: 1,
+          end_year: null,
+          end_month: null,
+          monthly_rate: 200000,
+        },
+        {
+          id: 'tier-belanja',
+          deposit_type_code: 'BELANJA',
+          start_year: 2026,
+          start_month: 1,
+          end_year: null,
+          end_month: null,
+          monthly_rate: 50000,
+        },
+        {
+          id: 'tier-lebaran',
+          deposit_type_code: 'LEBARAN',
+          start_year: 2026,
+          start_month: 1,
+          end_year: null,
+          end_month: null,
+          monthly_rate: 200000,
+        },
+      ],
+      deposit_transactions: [
+        {
+          id: 'tx-pokok-full',
+          member_deposit_id: 'md-pokok',
+          transaction_type: 'deposit',
+          amount: 500000,
+          for_month: null,
+          for_year: null,
+          description: 'Saldo Awal Simpanan (Per 1 Jan 2026)',
+          created_at: '2026-01-01T00:00:00.000Z',
+        },
+        ...wajibPaidJanNov,
+        ...belanjaPaidMarNov,
+        ...lebaranPaidMarNov,
+      ],
+    });
+
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+
+    expect(summary.savingsCutoffDate).toBe('2026-01-01');
+
+    const belanja = summary.items.find((i) => i.code === 'BELANJA');
+    expect(belanja).toBeDefined();
+    expect(belanja!.totalDue).toBe(100000);
+    expect(belanja!.arrearsAmount).toBe(100000);
+    expect(belanja!.unpaidMonths.map((m) => m.label)).toEqual(['Jan 2026', 'Feb 2026']);
+
+    const lebaran = summary.items.find((i) => i.code === 'LEBARAN');
+    expect(lebaran).toBeDefined();
+    expect(lebaran!.totalDue).toBe(400000);
+    expect(lebaran!.arrearsAmount).toBe(400000);
+    expect(lebaran!.unpaidMonths.map((m) => m.label)).toEqual(['Jan 2026', 'Feb 2026']);
+
+    expect(summary.totalTunggakan).toBe(500000);
+  });
+
+  it('resolves 2026-01-01 cut-off from Saldo Awal Cut-Off transaction created_at when system_settings is empty', async () => {
+    resetTables({
+      system_settings: [],
+      loans: [],
+      loan_schedules: [],
+      deposit_transactions: [
+        {
+          id: 'tx-pokok-cutoff',
+          member_deposit_id: 'md-pokok',
+          transaction_type: 'deposit',
+          amount: 500000,
+          for_month: null,
+          for_year: null,
+          description: 'Saldo Awal Cut-Off',
+          created_at: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+    expect(summary.savingsCutoffDate).toBe('2026-01-01');
+  });
+
+  it('falls back to start of active fiscal year (2026-01-01) when system_settings and opening-balance transactions are absent', async () => {
+    resetTables({
+      system_settings: [],
+      loans: [],
+      loan_schedules: [],
+      deposit_transactions: [],
+    });
+
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+    expect(summary.savingsCutoffDate).toBe('2026-01-01');
+  });
+
+  it('maps SetoranPaymentMethod values to display labels cleanly', () => {
+    expect(getSetoranPaymentMethodLabel('potong_gaji')).toBe('Potong Gaji');
+    expect(getSetoranPaymentMethodLabel('tunai')).toBe('Tunai');
+    expect(getSetoranPaymentMethodLabel('transfer_bank')).toBe('Transfer Bank');
+  });
+
+  it('persists potong_gaji across deposit_transactions, loan_repayments, cash_flow, and receipt payload', async () => {
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 11);
+    const wajib = summary.items.find((i) => i.code === 'WAJIB')!;
+    const loan = summary.items.find((i) => i.category === 'loan')!;
+
+    const receipt = await processMemberPayment({
+      member: summary.member,
+      items: [
+        { item: wajib, payAmount: 150000 },
+        { item: loan, payAmount: 500000 },
+      ],
+      paymentMethod: 'potong_gaji',
+      cashierId: 'cashier-1',
+      cashierName: 'Siti Kasir',
+      selectedYear: 2026,
+      selectedMonth: 11,
+    });
+
+    expect(receipt.paymentMethod).toBe('potong_gaji');
+    expect(receipt.paymentMethodLabel).toBe('Potong Gaji');
+
+    const depositInserts = insertedLog.filter((l) => l.table === 'deposit_transactions');
+    expect(depositInserts.length).toBeGreaterThan(0);
+    for (const d of depositInserts) {
+      expect(d.payload.payment_method).toBe('potong_gaji');
+      expect(d.payload.notes).toContain('Metode: Potong Gaji');
+    }
+
+    const loanRepaymentInserts = insertedLog.filter((l) => l.table === 'loan_repayments');
+    expect(loanRepaymentInserts.length).toBeGreaterThan(0);
+    for (const lr of loanRepaymentInserts) {
+      expect(lr.payload.payment_method).toBe('potong_gaji');
+      expect(lr.payload.notes).toContain('Metode: Potong Gaji');
+    }
+
+    const cashFlowInserts = insertedLog.filter((l) => l.table === 'cash_flow');
+    expect(cashFlowInserts).toHaveLength(2);
+    expect(cashFlowInserts[0].payload.description).toContain('Potong Gaji');
+    expect(cashFlowInserts[0].payload.category).toBe('SETORAN_ANGGOTA');
+    expect(cashFlowInserts[1].payload.category).toBe('loan_repayment');
+  });
+
+  it('stamps Jan 2026 effective transaction_date (2026-01-31) on deposit_transactions and cash_flow for single-period Jan 2026 payment', async () => {
+    resetTables({
+      system_settings: [
+        { setting_key: 'initial_savings_effective_date', setting_value: '2026-01-01' },
+      ],
+      savings_rate_tiers: [
+        { id: 'tier-wajib', deposit_type_code: 'WAJIB', start_year: 2025, start_month: 11, end_year: null, end_month: null, monthly_rate: 200000 },
+        { id: 'tier-belanja', deposit_type_code: 'BELANJA', start_year: 2020, start_month: 1, end_year: null, end_month: null, monthly_rate: 25000 },
+        { id: 'tier-lebaran', deposit_type_code: 'LEBARAN', start_year: 2020, start_month: 1, end_year: null, end_month: null, monthly_rate: 225000 },
+      ],
+      deposit_transactions: [],
+      loans: [],
+      loan_schedules: [],
+    });
+
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 1);
+    const wajib = summary.items.find((i) => i.code === 'WAJIB')!;
+    const belanja = summary.items.find((i) => i.code === 'BELANJA')!;
+    const lebaran = summary.items.find((i) => i.code === 'LEBARAN')!;
+
+    await processMemberPayment({
+      member: summary.member,
+      items: [
+        { item: wajib, payAmount: 200000 },
+        { item: belanja, payAmount: 25000 },
+        { item: lebaran, payAmount: 225000 },
+      ],
+      paymentMethod: 'tunai',
+      cashierId: 'cashier-1',
+      cashierName: 'Siti Kasir',
+      selectedYear: 2026,
+      selectedMonth: 1,
+    });
+
+    const depositInserts = insertedLog.filter((l) => l.table === 'deposit_transactions');
+    expect(depositInserts).toHaveLength(3);
+    for (const d of depositInserts) {
+      expect(d.payload.for_year).toBe(2026);
+      expect(d.payload.for_month).toBe(1);
+      expect(d.payload.transaction_date).toBe('2026-01-31');
+    }
+
+    const cashFlowInserts = insertedLog.filter((l) => l.table === 'cash_flow');
+    expect(cashFlowInserts).toHaveLength(3);
+    expect(cashFlowInserts.reduce((s, c) => s + c.payload.amount, 0)).toBe(450000);
+    for (const cf of cashFlowInserts) {
+      expect(cf.payload.direction).toBe('in');
+      expect(cf.payload.transaction_date).toBe('2026-01-31');
+    }
+  });
+
+  it('splits multi-month Jan 2026 + Feb 2026 savings payment into 2026-01-31 and 2026-02-28 cash_flow entries', async () => {
+    resetTables({
+      system_settings: [
+        { setting_key: 'initial_savings_effective_date', setting_value: '2026-01-01' },
+      ],
+      deposit_transactions: [],
+      loans: [],
+      loan_schedules: [],
+    });
+
+    const summary = await calculateMemberCumulativeBills('mem-1', 2026, 2);
+    const wajib = summary.items.find((i) => i.code === 'WAJIB')!;
+
+    await processMemberPayment({
+      member: summary.member,
+      items: [{ item: wajib, payAmount: 400000 }],
+      paymentMethod: 'transfer_bank',
+      cashierId: 'cashier-1',
+      cashierName: 'Siti Kasir',
+      selectedYear: 2026,
+      selectedMonth: 2,
+    });
+
+    const cashFlowInserts = insertedLog.filter((l) => l.table === 'cash_flow');
+    expect(cashFlowInserts).toHaveLength(2);
+    expect(cashFlowInserts[0].payload).toMatchObject({
+      amount: 200000,
+      transaction_date: '2026-01-31',
+    });
+    expect(cashFlowInserts[1].payload).toMatchObject({
+      amount: 200000,
+      transaction_date: '2026-02-28',
+    });
+  });
+});
