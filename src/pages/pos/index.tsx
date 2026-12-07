@@ -22,7 +22,11 @@ import {
 } from '../../utils/printerConfig';
 import { processCheckout } from '../../services/posCheckoutService';
 import { getMemberFinancials, MemberFinancials } from '../../services/posCreditService';
-import { holdTransaction, getParkedSales } from '../../services/posParkedService';
+import {
+  holdTransaction,
+  getParkedSales,
+  cleanupAndGetParkedSales,
+} from '../../services/posParkedService';
 import { getPosSettings } from '../../services/posSettingsService';
 import { getActiveShift, CashierShift } from '../../services/cashierShiftService';
 import {
@@ -55,6 +59,33 @@ export interface CartItem {
   product_id?: string;
 }
 
+const POS_DRAFT_CART_STORAGE_KEY = 'simkop_pos_draft_cart_v1';
+
+function readDraftCartFromStorage(): CartItem[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(POS_DRAFT_CART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDraftCartToStorage(items: CartItem[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (items.length === 0) {
+      localStorage.removeItem(POS_DRAFT_CART_STORAGE_KEY);
+    } else {
+      localStorage.setItem(POS_DRAFT_CART_STORAGE_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export default function POSPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -64,7 +95,7 @@ export default function POSPage() {
   const [products, setProducts] = useState<Produk[]>([]);
   const [members, setMembers] = useState<any[]>([]);
   const [selectedMember, setSelectedMember] = useState<any | null>(null);
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() => readDraftCartFromStorage());
   const [activeItemForQty, setActiveItemForQty] = useState<Omit<CartItem, 'qty'> | null>(null);
   const [qtyModalMode, setQtyModalMode] = useState<'add' | 'edit'>('add');
   const [editingPriceItem, setEditingPriceItem] = useState<CartItem | null>(null);
@@ -109,6 +140,11 @@ export default function POSPage() {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  // Persist active cart strictly in browser localStorage; never write to D1 parked_notes until explicit Hold / F8
+  useEffect(() => {
+    writeDraftCartToStorage(cart);
+  }, [cart]);
+
   const loadProductCatalog = useCallback(() => {
     import('../../services/koperasiService')
       .then(s => s.getProduk())
@@ -152,8 +188,11 @@ export default function POSPage() {
 
     async function initSession() {
       try {
-        const meRes = await apiFetch<{ user?: any }>('/api/auth/me', { method: 'GET' });
-        const user = meRes?.user;
+        let user: any = auth?.user ?? null;
+        if (!user) {
+          const meRes = await apiFetch<{ user?: any }>('/api/auth/me', { method: 'GET' });
+          user = meRes?.user ?? null;
+        }
         const cashierInfo: {
           id: string;
           nama: string;
@@ -215,17 +254,14 @@ export default function POSPage() {
       console.warn('Gagal memuat pengaturan POS:', err);
     });
     loadProductCatalog();
-    refreshParkedCount();
 
-    // Auto-cleanup expired parked transactions on POS startup via D1 API
-    apiFetch<{ cleanedCount?: number }>('/api/pos/parked-notes?cleanup_expired=true', {
-      method: 'GET',
-    })
-      .then(res => {
-        if (res && Number(res.cleanedCount ?? 0) > 0) {
-          showToast(`Auto-restock: ${res.cleanedCount} transaksi kadaluwarsa dibersihkan.`, 'info');
+    // Single startup call: fetch parked count and auto-cleanup expired parked notes in 1 request
+    cleanupAndGetParkedSales(true)
+      .then(({ list, cleanedCount }) => {
+        setParkedCount(list.length);
+        if (cleanedCount > 0) {
+          showToast(`Auto-restock: ${cleanedCount} transaksi kadaluwarsa dibersihkan.`, 'info');
           loadProductCatalog();
-          refreshParkedCount();
         }
       })
       .catch(() => {});

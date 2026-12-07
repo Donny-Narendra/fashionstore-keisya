@@ -333,11 +333,36 @@ export const onRequestPost: AppPagesFunction = async (context) => {
       return jsonResponse({ error: 'Tidak ada produk valid untuk diimpor.' }, 400);
     }
 
-    const existingRows = await env.DB.prepare('SELECT id, sku FROM products').all<{
+    const existingRows = await env.DB.prepare(
+      `SELECT id, sku, name, category_id, unit, buy_price, sell_price, stock, min_stock_alert, is_active
+       FROM products`
+    ).all<{
       id: string;
       sku: string;
+      name: string;
+      category_id: string | null;
+      unit: string;
+      buy_price: number;
+      sell_price: number;
+      stock: number;
+      min_stock_alert: number;
+      is_active: number;
     }>();
-    const existingBySkuLower = new Map<string, { id: string; sku: string }>();
+    const existingBySkuLower = new Map<
+      string,
+      {
+        id: string;
+        sku: string;
+        name: string;
+        category_id: string | null;
+        unit: string;
+        buy_price: number;
+        sell_price: number;
+        stock: number;
+        min_stock_alert: number;
+        is_active: number;
+      }
+    >();
     for (const row of existingRows.results ?? []) {
       existingBySkuLower.set(String(row.sku).trim().toLowerCase(), row);
     }
@@ -345,10 +370,29 @@ export const onRequestPost: AppPagesFunction = async (context) => {
     const statements: D1PreparedStatement[] = [];
     let insertedCount = 0;
     let updatedCount = 0;
+    let skippedUnchangedCount = 0;
 
     for (const item of items) {
       const existing = existingBySkuLower.get(item.sku.toLowerCase());
       if (existing) {
+        const effectiveCategoryId =
+          item.category_id !== undefined ? item.category_id : existing.category_id ?? null;
+        const isUnchanged =
+          String(existing.sku) === item.sku &&
+          String(existing.name) === item.name &&
+          (existing.category_id ?? null) === effectiveCategoryId &&
+          String(existing.unit || 'pcs') === item.unit &&
+          Number(existing.buy_price ?? 0) === item.buy_price &&
+          Number(existing.sell_price ?? 0) === item.sell_price &&
+          Number(existing.stock ?? 0) === item.stock &&
+          Number(existing.min_stock_alert ?? 5) === item.min_stock_alert &&
+          Number(existing.is_active ?? 1) === item.is_active;
+
+        if (isUnchanged) {
+          skippedUnchangedCount += 1;
+          continue;
+        }
+
         updatedCount += 1;
         if (item.category_id !== undefined) {
           statements.push(
@@ -401,7 +445,25 @@ export const onRequestPost: AppPagesFunction = async (context) => {
             `INSERT INTO products (
                id, sku, name, category_id, unit, buy_price, sell_price,
                stock, min_stock_alert, is_active, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(sku) DO UPDATE SET
+               name = excluded.name,
+               category_id = COALESCE(excluded.category_id, products.category_id),
+               unit = excluded.unit,
+               buy_price = excluded.buy_price,
+               sell_price = excluded.sell_price,
+               stock = excluded.stock,
+               min_stock_alert = excluded.min_stock_alert,
+               is_active = excluded.is_active,
+               updated_at = excluded.updated_at
+             WHERE products.name != excluded.name
+                OR COALESCE(products.category_id, '') != COALESCE(excluded.category_id, products.category_id, '')
+                OR products.unit != excluded.unit
+                OR products.buy_price != excluded.buy_price
+                OR products.sell_price != excluded.sell_price
+                OR products.stock != excluded.stock
+                OR products.min_stock_alert != excluded.min_stock_alert
+                OR products.is_active != excluded.is_active`
           ).bind(
             newId,
             item.sku,
@@ -420,7 +482,9 @@ export const onRequestPost: AppPagesFunction = async (context) => {
       }
     }
 
-    await executeChunkedBatch(env.DB, statements);
+    if (statements.length > 0) {
+      await executeChunkedBatch(env.DB, statements);
+    }
 
     await writeAuditLog(env.DB, {
       userId: data.user.id,
@@ -433,9 +497,10 @@ export const onRequestPost: AppPagesFunction = async (context) => {
         totalCount: items.length,
         insertedCount,
         updatedCount,
+        skippedUnchangedCount,
         duplicateMergedCount,
       },
-      notes: `Impor batch katalog produk: ${insertedCount} baru, ${updatedCount} diperbarui`,
+      notes: `Impor batch katalog produk: ${insertedCount} baru, ${updatedCount} diperbarui, ${skippedUnchangedCount} tidak berubah`,
     });
 
     return jsonResponse(
@@ -444,6 +509,7 @@ export const onRequestPost: AppPagesFunction = async (context) => {
         totalCount: items.length,
         insertedCount,
         updatedCount,
+        skippedUnchangedCount,
         duplicateMergedCount,
       },
       201

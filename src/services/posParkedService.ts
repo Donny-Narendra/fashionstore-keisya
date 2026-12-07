@@ -127,28 +127,48 @@ export async function holdTransaction(params: {
 }
 
 /**
- * Retrieve all currently parked sales from D1 (running server-side expiration cleanup).
+ * Retrieve all currently parked sales from D1.
+ * Defaults to read-only (cleanupExpired = false) to avoid unnecessary D1 writes
+ * on modal opens or badge refreshes.
  */
-export async function getParkedSales(): Promise<ParkedSale[]> {
+export async function getParkedSales(options?: {
+  cleanupExpired?: boolean;
+}): Promise<ParkedSale[]> {
+  const { list } = await cleanupAndGetParkedSales(Boolean(options?.cleanupExpired));
+  return list;
+}
+
+/**
+ * Retrieve parked sales and optionally run server-side expiration cleanup in a single request.
+ */
+export async function cleanupAndGetParkedSales(
+  cleanupExpired = true
+): Promise<{ list: ParkedSale[]; cleanedCount: number }> {
   try {
-    const res = await apiFetch<{ parkedNotes?: any[] }>(
-      '/api/pos/parked-notes?cleanup_expired=true',
-      { method: 'GET' }
-    );
-    const list = (res.parkedNotes ?? []).map(mapApiParkedNote);
+    const endpoint = cleanupExpired
+      ? '/api/pos/parked-notes?cleanup_expired=true'
+      : '/api/pos/parked-notes';
+    const res = await apiFetch<{ parkedNotes?: any[]; cleanedCount?: number }>(endpoint, {
+      method: 'GET',
+    });
+    const list = (res.parkedNotes ?? [])
+      .map(mapApiParkedNote)
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     saveLocalParkedSales(list);
-    return list.sort(
-      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-    );
+    return {
+      list,
+      cleanedCount: Number(res.cleanedCount ?? 0),
+    };
   } catch (err) {
     console.warn('Gagal membaca parked sales dari API D1, fallback ke localStorage:', err);
     const now = new Date();
-    return getLocalParkedSales()
+    const list = getLocalParkedSales()
       .map((loc) => ({
         ...loc,
         is_expired: loc.expires_at ? new Date(loc.expires_at) < now : false,
       }))
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    return { list, cleanedCount: 0 };
   }
 }
 

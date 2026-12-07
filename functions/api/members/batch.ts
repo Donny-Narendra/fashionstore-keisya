@@ -47,19 +47,15 @@ export const onRequestPost: AppPagesFunction = async ({ request, env, data }) =>
 
       if (id) {
         statements.push(
-          env.DB.prepare('UPDATE anggota SET satker = ?, updated_at = ? WHERE id = ?').bind(
-            satker,
-            nowIso,
-            id
-          )
+          env.DB.prepare(
+            "UPDATE anggota SET satker = ?, updated_at = ? WHERE id = ? AND COALESCE(satker, '') != ?"
+          ).bind(satker, nowIso, id, satker)
         );
       } else if (nrp) {
         statements.push(
-          env.DB.prepare('UPDATE anggota SET satker = ?, updated_at = ? WHERE nrp = ?').bind(
-            satker,
-            nowIso,
-            nrp
-          )
+          env.DB.prepare(
+            "UPDATE anggota SET satker = ?, updated_at = ? WHERE nrp = ? AND COALESCE(satker, '') != ?"
+          ).bind(satker, nowIso, nrp, satker)
         );
       } else {
         errors.push('Baris tanpa id atau nrp dilewati.');
@@ -139,18 +135,26 @@ export const onRequestPost: AppPagesFunction = async ({ request, env, data }) =>
 
       const setClauses: string[] = [];
       const bindings: unknown[] = [];
+      const diffClauses: string[] = [];
+      const diffBindings: unknown[] = [];
 
       if (hasThp) {
         setClauses.push('master_thp = ?', 'take_home_pay = ?');
         bindings.push(thpValue, thpValue);
+        diffClauses.push('(COALESCE(master_thp, -1) != ? OR COALESCE(take_home_pay, -1) != ?)');
+        diffBindings.push(thpValue, thpValue);
       }
       if (hasAngsuran) {
         setClauses.push('angsuran_lain_lain = ?');
         bindings.push(angsuranValue);
+        diffClauses.push('COALESCE(angsuran_lain_lain, -1) != ?');
+        diffBindings.push(angsuranValue);
       }
       if (bankAccountNumber) {
         setClauses.push('bank_account_number = ?');
         bindings.push(bankAccountNumber);
+        diffClauses.push("COALESCE(bank_account_number, '') != ?");
+        diffBindings.push(bankAccountNumber);
       }
 
       if (setClauses.length === 0) {
@@ -160,19 +164,21 @@ export const onRequestPost: AppPagesFunction = async ({ request, env, data }) =>
       setClauses.push('updated_at = ?');
       bindings.push(nowIso);
 
+      const diffWhere = `AND (${diffClauses.join(' OR ')})`;
+
       if (id) {
-        bindings.push(id);
+        bindings.push(id, ...diffBindings);
         statements.push(
-          env.DB.prepare(`UPDATE anggota SET ${setClauses.join(', ')} WHERE id = ?`).bind(
-            ...bindings
-          )
+          env.DB.prepare(
+            `UPDATE anggota SET ${setClauses.join(', ')} WHERE id = ? ${diffWhere}`
+          ).bind(...bindings)
         );
       } else {
-        bindings.push(nrp);
+        bindings.push(nrp, ...diffBindings);
         statements.push(
-          env.DB.prepare(`UPDATE anggota SET ${setClauses.join(', ')} WHERE nrp = ?`).bind(
-            ...bindings
-          )
+          env.DB.prepare(
+            `UPDATE anggota SET ${setClauses.join(', ')} WHERE nrp = ? ${diffWhere}`
+          ).bind(...bindings)
         );
       }
     }
@@ -268,7 +274,10 @@ export const onRequestPost: AppPagesFunction = async ({ request, env, data }) =>
              monthly_rate = excluded.monthly_rate,
              cycle_label = COALESCE(excluded.cycle_label, member_lebaran_rates.cycle_label),
              notes = COALESCE(excluded.notes, member_lebaran_rates.notes),
-             updated_at = excluded.updated_at`
+             updated_at = excluded.updated_at
+           WHERE member_lebaran_rates.monthly_rate != excluded.monthly_rate
+              OR COALESCE(member_lebaran_rates.cycle_label, '') != COALESCE(excluded.cycle_label, member_lebaran_rates.cycle_label, '')
+              OR COALESCE(member_lebaran_rates.notes, '') != COALESCE(excluded.notes, member_lebaran_rates.notes, '')`
         ).bind(
           crypto.randomUUID(),
           memberId,
@@ -350,34 +359,50 @@ export const onRequestPost: AppPagesFunction = async ({ request, env, data }) =>
         // Update ONLY explicitly provided fields so omitted columns are preserved
         const setClauses: string[] = ['nama = ?', 'updated_at = ?'];
         const bindings: unknown[] = [nama, nowIso];
+        const diffClauses: string[] = ["COALESCE(nama, '') != ?"];
+        const diffBindings: unknown[] = [nama];
 
         if (item.nomor_referensi !== undefined && item.nomor_referensi !== null && String(item.nomor_referensi).trim()) {
+          const val = String(item.nomor_referensi).trim();
           setClauses.push('nomor_referensi = ?');
-          bindings.push(String(item.nomor_referensi).trim());
+          bindings.push(val);
+          diffClauses.push("COALESCE(nomor_referensi, '') != ?");
+          diffBindings.push(val);
         }
         if (item.satker !== undefined && item.satker !== null && String(item.satker).trim()) {
+          const val = normalizeSatker(item.satker);
           setClauses.push('satker = ?');
-          bindings.push(normalizeSatker(item.satker));
+          bindings.push(val);
+          diffClauses.push("COALESCE(satker, '') != ?");
+          diffBindings.push(val);
         }
         if (item.tanggal_lahir !== undefined && item.tanggal_lahir !== null && String(item.tanggal_lahir).trim()) {
+          const val = String(item.tanggal_lahir).trim();
           setClauses.push('tanggal_lahir = ?');
-          bindings.push(String(item.tanggal_lahir).trim());
+          bindings.push(val);
+          diffClauses.push("COALESCE(tanggal_lahir, '') != ?");
+          diffBindings.push(val);
         }
         if (item.bank_account_number !== undefined && item.bank_account_number !== null && String(item.bank_account_number).trim()) {
+          const val = String(item.bank_account_number).trim();
           setClauses.push('bank_account_number = ?');
-          bindings.push(String(item.bank_account_number).trim());
+          bindings.push(val);
+          diffClauses.push("COALESCE(bank_account_number, '') != ?");
+          diffBindings.push(val);
         }
         if (item.master_thp !== undefined || item.thp !== undefined) {
           const thp = toIntRupiah(item.master_thp ?? item.thp, 0);
           setClauses.push('master_thp = ?', 'take_home_pay = ?');
           bindings.push(thp, thp);
+          diffClauses.push('(COALESCE(master_thp, -1) != ? OR COALESCE(take_home_pay, -1) != ?)');
+          diffBindings.push(thp, thp);
         }
 
-        bindings.push(existingId);
+        bindings.push(existingId, ...diffBindings);
         statements.push(
-          env.DB.prepare(`UPDATE anggota SET ${setClauses.join(', ')} WHERE id = ?`).bind(
-            ...bindings
-          )
+          env.DB.prepare(
+            `UPDATE anggota SET ${setClauses.join(', ')} WHERE id = ? AND (${diffClauses.join(' OR ')})`
+          ).bind(...bindings)
         );
       } else {
         const newId = crypto.randomUUID();
