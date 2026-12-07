@@ -4,7 +4,7 @@ import { ApiError, apiFetch } from '../lib/apiClient';
 export type UserRole = 'admin' | 'operator';
 
 export const ACTIVE_SESSION_STORAGE_KEY = 'simkop_active_session_id';
-const HEARTBEAT_INTERVAL_MS = 60 * 1000;
+const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const SESSION_REVOKED_MSG =
   'Sesi Anda telah berakhir atau digunakan di perangkat lain. Silakan login kembali.';
 

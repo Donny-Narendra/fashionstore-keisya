@@ -1,45 +1,21 @@
 import { jsonResponse } from '../../lib/auth';
-import { isMissingSessionLockSchemaError } from '../../lib/sessionLock';
 import type { AppPagesFunction } from '../../lib/types';
 
-export const onRequestPost: AppPagesFunction = async ({ env, data }) => {
+const handleSessionReadCheck: AppPagesFunction = async ({ data }) => {
   if (!data.user) {
     return jsonResponse({ error: 'Unauthorized: Sesi tidak ditemukan.' }, 401);
   }
 
-  const nowIso = new Date().toISOString();
-  const activeSessionId = data.user.active_session_id ?? null;
-
-  try {
-    if (activeSessionId) {
-      await env.DB.prepare(
-        `UPDATE users
-         SET last_heartbeat_at = ?, updated_at = ?
-         WHERE id = ? AND active_session_id = ?`
-      )
-        .bind(nowIso, nowIso, data.user.id, activeSessionId)
-        .run();
-    } else {
-      await env.DB.prepare(
-        `UPDATE users
-         SET last_heartbeat_at = ?, updated_at = ?
-         WHERE id = ?`
-      )
-        .bind(nowIso, nowIso, data.user.id)
-        .run();
-    }
-  } catch (err) {
-    if (!isMissingSessionLockSchemaError(err)) {
-      console.warn('[Auth Heartbeat Non-Fatal Warning]', err);
-    }
-  }
-
+  // Read-only session verification: active_session_id already validated via SELECT
+  // inside _middleware.ts without issuing any D1 row writes on polling.
   return jsonResponse(
     {
       ok: true,
-      session_id: activeSessionId,
-      last_heartbeat_at: nowIso,
+      session_id: data.user.active_session_id ?? null,
     },
     200
   );
 };
+
+export const onRequestPost = handleSessionReadCheck;
+export const onRequestGet = handleSessionReadCheck;

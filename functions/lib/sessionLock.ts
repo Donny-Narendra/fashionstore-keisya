@@ -1,4 +1,4 @@
-export const SESSION_HEARTBEAT_TTL_MS = 5 * 60 * 1000;
+export const SESSION_HEARTBEAT_TTL_MS = 12 * 60 * 60 * 1000;
 
 export const SESSION_CONFLICT_MESSAGE =
   'Username ini sedang digunakan di perangkat lain. Logout dari perangkat sebelumnya terlebih dahulu.';
@@ -7,7 +7,9 @@ export const SESSION_REVOKED_MESSAGE =
   'Sesi Anda telah berakhir atau digunakan di perangkat lain. Silakan login kembali.';
 
 /**
- * Returns true when `lastHeartbeatAt` parses to a valid timestamp and is younger than 5 minutes.
+ * Returns true when `lastHeartbeatAt` parses to a valid timestamp and is younger than 12 hours.
+ * Since `last_heartbeat_at` is written only once on login (zero polling writes), the 12h TTL
+ * keeps active shifts locked while automatically expiring abandoned sessions.
  */
 export function isSessionHeartbeatFresh(
   lastHeartbeatAt: string | null | undefined,

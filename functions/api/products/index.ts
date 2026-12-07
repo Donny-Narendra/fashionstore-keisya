@@ -188,8 +188,10 @@ export const onRequestPost: AppPagesFunction = async (context) => {
         return jsonResponse({ error: 'target_stock harus bernilai >= 0.' }, 400);
       }
 
-      const res = await env.DB.prepare('UPDATE products SET stock = ?, updated_at = ?')
-        .bind(targetStock, nowIso)
+      const res = await env.DB.prepare(
+        'UPDATE products SET stock = ?, updated_at = ? WHERE COALESCE(stock, -1) != ?'
+      )
+        .bind(targetStock, nowIso, targetStock)
         .run();
 
       const updatedCount = Number(res.meta?.changes ?? 0);
@@ -213,8 +215,10 @@ export const onRequestPost: AppPagesFunction = async (context) => {
         return jsonResponse({ error: 'min_stock_alert harus bernilai >= 0.' }, 400);
       }
 
-      const res = await env.DB.prepare('UPDATE products SET min_stock_alert = ?, updated_at = ?')
-        .bind(minStockAlert, nowIso)
+      const res = await env.DB.prepare(
+        'UPDATE products SET min_stock_alert = ?, updated_at = ? WHERE COALESCE(min_stock_alert, -1) != ?'
+      )
+        .bind(minStockAlert, nowIso, minStockAlert)
         .run();
 
       const updatedCount = Number(res.meta?.changes ?? 0);
