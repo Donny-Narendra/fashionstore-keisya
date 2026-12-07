@@ -15,6 +15,7 @@ export interface AuthUser {
   can_access_opname: boolean;
   opname_only: boolean;
   restrictions: string[];
+  active_session_id?: string | null;
 }
 
 export interface UserRow {
@@ -30,6 +31,9 @@ export interface UserRow {
   deactivated_at: string | null;
   deactivation_reason: string | null;
   last_login_at: string | null;
+  active_session_id?: string | null;
+  session_device_info?: string | null;
+  last_heartbeat_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -38,6 +42,7 @@ export interface JwtPayload {
   sub: string;
   email: string;
   role: UserRole;
+  sid?: string;
   iat: number;
   exp: number;
 }

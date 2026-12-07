@@ -1,9 +1,14 @@
 import {
+  buildClearSessionCookie,
   getSessionTokenFromRequest,
   jsonResponse,
   loadUserRestrictions,
   verifyJwt,
 } from '../lib/auth';
+import {
+  isMissingSessionLockSchemaError,
+  SESSION_REVOKED_MESSAGE,
+} from '../lib/sessionLock';
 import type { AppPagesFunction, UserRole } from '../lib/types';
 
 const PUBLIC_API_PATHS = new Set<string>([
@@ -59,26 +64,62 @@ export const onRequest: AppPagesFunction = async (context) => {
       return jsonResponse({ error: 'Unauthorized: Token sesi tidak valid atau kedaluwarsa.' }, 401);
     }
 
-    const userRow = await env.DB.prepare(
-      `SELECT id, email, full_name, role, is_active, can_access_pos, can_access_opname, opname_only_login
-       FROM users
-       WHERE id = ? AND is_active = 1
-       LIMIT 1`
-    )
-      .bind(payload.sub)
-      .first<{
-        id: string;
-        email: string;
-        full_name: string;
-        role: UserRole;
-        is_active: number;
-        can_access_pos: number;
-        can_access_opname: number;
-        opname_only_login: number;
-      }>();
+    interface MiddlewareUserRow {
+      id: string;
+      email: string;
+      full_name: string;
+      role: UserRole;
+      is_active: number;
+      can_access_pos: number;
+      can_access_opname: number;
+      opname_only_login: number;
+      active_session_id?: string | null;
+      last_heartbeat_at?: string | null;
+    }
+
+    let hasSessionLockColumns = true;
+    let userRow: MiddlewareUserRow | null = null;
+    try {
+      userRow = await env.DB.prepare(
+        `SELECT id, email, full_name, role, is_active, can_access_pos, can_access_opname, opname_only_login,
+                active_session_id, last_heartbeat_at
+         FROM users
+         WHERE id = ? AND is_active = 1
+         LIMIT 1`
+      )
+        .bind(payload.sub)
+        .first<MiddlewareUserRow>();
+    } catch (err) {
+      if (!isMissingSessionLockSchemaError(err)) {
+        throw err;
+      }
+      hasSessionLockColumns = false;
+      userRow = await env.DB.prepare(
+        `SELECT id, email, full_name, role, is_active, can_access_pos, can_access_opname, opname_only_login
+         FROM users
+         WHERE id = ? AND is_active = 1
+         LIMIT 1`
+      )
+        .bind(payload.sub)
+        .first<MiddlewareUserRow>();
+    }
 
     if (!userRow) {
       return jsonResponse({ error: 'Unauthorized: Akun tidak ditemukan atau nonaktif.' }, 401);
+    }
+
+    if (
+      hasSessionLockColumns &&
+      payload.sid &&
+      userRow.active_session_id !== payload.sid
+    ) {
+      return jsonResponse(
+        { error: SESSION_REVOKED_MESSAGE, code: 'SESSION_MISMATCH' },
+        401,
+        {
+          'Set-Cookie': buildClearSessionCookie(request),
+        }
+      );
     }
 
     const restrictions = await loadUserRestrictions(env.DB, userRow.id);
@@ -93,6 +134,7 @@ export const onRequest: AppPagesFunction = async (context) => {
       can_access_opname: userRow.can_access_opname === 1,
       opname_only: userRow.opname_only_login === 1,
       restrictions,
+      active_session_id: hasSessionLockColumns ? (userRow.active_session_id ?? null) : null,
     };
 
     return await context.next();

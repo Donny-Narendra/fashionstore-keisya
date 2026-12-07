@@ -5,11 +5,17 @@ import {
   signJwt,
   verifyPassword,
 } from '../../lib/auth';
+import {
+  isMissingSessionLockSchemaError,
+  isSessionHeartbeatFresh,
+  SESSION_CONFLICT_MESSAGE,
+} from '../../lib/sessionLock';
 import type { AppPagesFunction, AuthUser, UserRole } from '../../lib/types';
 
 interface LoginBody {
   email?: unknown;
   password?: unknown;
+  device_info?: unknown;
 }
 
 interface LoginUserRow {
@@ -22,6 +28,9 @@ interface LoginUserRow {
   can_access_pos: number;
   can_access_opname: number;
   opname_only_login: number;
+  active_session_id?: string | null;
+  session_device_info?: string | null;
+  last_heartbeat_at?: string | null;
 }
 
 export const onRequestPost: AppPagesFunction = async ({ request, env }) => {
@@ -46,14 +55,34 @@ export const onRequestPost: AppPagesFunction = async ({ request, env }) => {
     return jsonResponse({ error: 'Email dan password wajib diisi.' }, 400);
   }
 
-  const userRow = await env.DB.prepare(
-    `SELECT id, email, password_hash, full_name, role, is_active, can_access_pos, can_access_opname, opname_only_login
-     FROM users
-     WHERE LOWER(email) = ?
-     LIMIT 1`
-  )
-    .bind(email)
-    .first<LoginUserRow>();
+  let hasSessionLockColumns = true;
+  let userRow: LoginUserRow | null = null;
+  try {
+    userRow = await env.DB.prepare(
+      `SELECT id, email, password_hash, full_name, role, is_active,
+              can_access_pos, can_access_opname, opname_only_login,
+              active_session_id, session_device_info, last_heartbeat_at
+       FROM users
+       WHERE LOWER(email) = ?
+       LIMIT 1`
+    )
+      .bind(email)
+      .first<LoginUserRow>();
+  } catch (err) {
+    if (!isMissingSessionLockSchemaError(err)) {
+      throw err;
+    }
+    hasSessionLockColumns = false;
+    userRow = await env.DB.prepare(
+      `SELECT id, email, password_hash, full_name, role, is_active,
+              can_access_pos, can_access_opname, opname_only_login
+       FROM users
+       WHERE LOWER(email) = ?
+       LIMIT 1`
+    )
+      .bind(email)
+      .first<LoginUserRow>();
+  }
 
   if (!userRow || userRow.is_active !== 1) {
     return jsonResponse({ error: 'Email atau password salah, atau akun tidak aktif.' }, 401);
@@ -64,10 +93,42 @@ export const onRequestPost: AppPagesFunction = async ({ request, env }) => {
     return jsonResponse({ error: 'Email atau password salah, atau akun tidak aktif.' }, 401);
   }
 
+  if (
+    hasSessionLockColumns &&
+    userRow.active_session_id &&
+    isSessionHeartbeatFresh(userRow.last_heartbeat_at)
+  ) {
+    return jsonResponse(
+      {
+        error: SESSION_CONFLICT_MESSAGE,
+        code: 'SESSION_ACTIVE_ELSEWHERE',
+      },
+      409
+    );
+  }
+
   const nowIso = new Date().toISOString();
-  await env.DB.prepare('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?')
-    .bind(nowIso, nowIso, userRow.id)
-    .run();
+  const sessionId = crypto.randomUUID();
+  const rawDeviceInfo =
+    typeof body.device_info === 'string' && body.device_info.trim()
+      ? body.device_info.trim()
+      : request.headers.get('User-Agent') || 'Unknown Device';
+  const deviceInfo = rawDeviceInfo.slice(0, 200);
+
+  if (hasSessionLockColumns) {
+    await env.DB.prepare(
+      `UPDATE users
+       SET active_session_id = ?, session_device_info = ?, last_heartbeat_at = ?,
+           last_login_at = ?, updated_at = ?
+       WHERE id = ?`
+    )
+      .bind(sessionId, deviceInfo, nowIso, nowIso, nowIso, userRow.id)
+      .run();
+  } else {
+    await env.DB.prepare('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?')
+      .bind(nowIso, nowIso, userRow.id)
+      .run();
+  }
 
   const restrictions = await loadUserRestrictions(env.DB, userRow.id);
 
@@ -81,11 +142,20 @@ export const onRequestPost: AppPagesFunction = async ({ request, env }) => {
     can_access_opname: userRow.can_access_opname === 1,
     opname_only: userRow.opname_only_login === 1,
     restrictions,
+    active_session_id: hasSessionLockColumns ? sessionId : null,
   };
 
-  const token = await signJwt({ sub: user.id, email: user.email, role: user.role }, env.JWT_SECRET);
+  const token = await signJwt(
+    {
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+      ...(hasSessionLockColumns ? { sid: sessionId } : {}),
+    },
+    env.JWT_SECRET
+  );
 
-  return jsonResponse({ user }, 200, {
+  return jsonResponse({ user, session_id: hasSessionLockColumns ? sessionId : null }, 200, {
     'Set-Cookie': buildSessionCookie(token, request),
   });
 };

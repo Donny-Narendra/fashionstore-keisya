@@ -142,7 +142,7 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
  * Sign a JWT using HMAC-SHA256 (HS256) via Web Crypto API.
  */
 export async function signJwt(
-  payload: { sub: string; email: string; role: UserRole },
+  payload: { sub: string; email: string; role: UserRole; sid?: string },
   secret: string,
   expiresInSeconds = SESSION_TTL_SECONDS
 ): Promise<string> {
@@ -151,6 +151,7 @@ export async function signJwt(
     sub: payload.sub,
     email: payload.email,
     role: payload.role,
+    ...(payload.sid ? { sid: payload.sid } : {}),
     iat: now,
     exp: now + expiresInSeconds,
   };
@@ -209,6 +210,7 @@ export async function verifyJwt(token: string, secret: string): Promise<JwtPaylo
       typeof payload.sub !== 'string' ||
       typeof payload.email !== 'string' ||
       (payload.role !== 'admin' && payload.role !== 'operator') ||
+      (payload.sid !== undefined && typeof payload.sid !== 'string') ||
       typeof payload.iat !== 'number' ||
       typeof payload.exp !== 'number'
     ) {

@@ -29,6 +29,7 @@ import {
 import { apiFetch } from '../../lib/apiClient';
 import { Produk } from '../../services/koperasiService';
 import { useFeedback } from '../../context/FeedbackContext';
+import { useOptionalAuth } from '../../contexts/AuthContext';
 import {
   DEFAULT_MAX_LOAN_AGE_YEARS,
   getKoperasiProfile,
@@ -53,6 +54,7 @@ export default function POSPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { showToast } = useFeedback();
+  const auth = useOptionalAuth();
   const [products, setProducts] = useState<Produk[]>([]);
   const [members, setMembers] = useState<any[]>([]);
   const [selectedMember, setSelectedMember] = useState<any | null>(null);
@@ -445,6 +447,17 @@ export default function POSPage() {
       showToast('Shift kasir belum aktif! Harap buka shift kasir terlebih dahulu.', 'error');
       setModals(m => ({ ...m, bukaKasir: true }));
       return;
+    }
+
+    if (auth?.verifySession) {
+      const isSessionValid = await auth.verifySession();
+      if (!isSessionValid) {
+        const msg =
+          'Sesi Anda telah berakhir atau digunakan di perangkat lain. Silakan login kembali.';
+        showToast(msg, 'error');
+        navigate('/login', { replace: true, state: { authError: msg } });
+        return;
+      }
     }
 
     const cashierId = activeShift.cashier_id || currentCashier?.id || null;

@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { useAuth } from '../../contexts/AuthContext';
+import { ACTIVE_SESSION_STORAGE_KEY, useAuth } from '../../contexts/AuthContext';
 
 export default function ProtectedRoute({
   children,
@@ -15,8 +15,30 @@ export default function ProtectedRoute({
   requireOpnameAccess?: boolean;
   requiredFeature?: string;
 }) {
-  const { user, loading } = useAuth();
+  const { user, loading, sessionError, logout } = useAuth();
   const location = useLocation();
+
+  let localSessionId: string | null = null;
+  try {
+    localSessionId =
+      typeof sessionStorage !== 'undefined'
+        ? sessionStorage.getItem(ACTIVE_SESSION_STORAGE_KEY)
+        : null;
+  } catch {
+    localSessionId = null;
+  }
+
+  const isSessionMismatch = Boolean(
+    user?.active_session_id &&
+      localSessionId &&
+      user.active_session_id !== localSessionId
+  );
+
+  useEffect(() => {
+    if (isSessionMismatch) {
+      logout();
+    }
+  }, [isSessionMismatch, logout]);
 
   if (loading) {
     return (
@@ -26,11 +48,19 @@ export default function ProtectedRoute({
     );
   }
 
-  if (!user) {
+  if (!user || isSessionMismatch) {
+    const authError =
+      sessionError ||
+      (isSessionMismatch
+        ? 'Sesi Anda telah berakhir atau digunakan di perangkat lain. Silakan login kembali.'
+        : undefined);
     return (
       <Navigate
         to="/login"
-        state={{ from: location }}
+        state={{
+          from: location,
+          ...(authError ? { authError } : {}),
+        }}
         replace
       />
     );
