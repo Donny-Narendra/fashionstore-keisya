@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { BellRing } from 'lucide-react';
 import AdminLayout from '../../components/layout/AdminLayout';
 import { Produk, addProduk, updateProduk, deleteProduk, RiwayatStok, getRiwayatStok, ProductCategory, getProductCategories } from '../../services/koperasiService';
@@ -20,6 +20,8 @@ export default function ManajemenProduk() {
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Produk | null>(null);
+  const [highlightPriceFields, setHighlightPriceFields] = useState(false);
+  const buyPriceInputRef = useRef<HTMLInputElement>(null);
 
   // Riwayat Stok state
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
@@ -91,8 +93,14 @@ export default function ManajemenProduk() {
     }
   };
 
+  const cashierEntryProducts = useMemo(
+    () => products.filter(p => Boolean(p.is_cashier_entry)),
+    [products]
+  );
+
   const openAddModal = () => {
     setEditingProduct(null);
+    setHighlightPriceFields(false);
     setName('');
     setSku('');
     setCategoryId('');
@@ -104,8 +112,10 @@ export default function ManajemenProduk() {
     setIsModalOpen(true);
   };
 
-  const openEditModal = (product: Produk) => {
+  const openEditModal = (product: Produk, focusPrices = false) => {
+    const shouldHighlight = Boolean(product.is_cashier_entry) || focusPrices;
     setEditingProduct(product);
+    setHighlightPriceFields(shouldHighlight);
     setName(product.name);
     setSku(product.sku);
     setCategoryId(product.category_id || '');
@@ -115,6 +125,12 @@ export default function ManajemenProduk() {
     setMinStockAlert(product.min_stock_alert);
     setUnit(product.unit || 'pcs');
     setIsModalOpen(true);
+    if (shouldHighlight) {
+      setTimeout(() => {
+        buyPriceInputRef.current?.focus();
+        buyPriceInputRef.current?.select();
+      }, 50);
+    }
   };
 
   const openHistoryModal = async (product: Produk) => {
@@ -197,17 +213,24 @@ export default function ManajemenProduk() {
         stock,
         min_stock_alert: minStockAlert,
         unit,
-        is_active: true
+        is_active: true,
+        ...(editingProduct?.is_cashier_entry ? { is_cashier_entry: false } : {}),
       };
 
       if (editingProduct) {
         await updateProduk(editingProduct.id, productData);
-        showToast('Produk berhasil diperbarui', 'success');
+        showToast(
+          editingProduct.is_cashier_entry
+            ? 'Produk input kasir berhasil diverifikasi dan harga diperbarui'
+            : 'Produk berhasil diperbarui',
+          'success'
+        );
       } else {
         await addProduk(productData);
         showToast('Produk baru berhasil ditambahkan', 'success');
       }
       setIsModalOpen(false);
+      setHighlightPriceFields(false);
       fetchProducts();
     } catch (error: any) {
       console.error('Error saving product', error);
@@ -463,6 +486,72 @@ export default function ManajemenProduk() {
           </div>
         </div>
 
+        {cashierEntryProducts.length > 0 && !loading && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col gap-3 shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                  <BellRing className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="font-semibold text-body-lg text-amber-950">
+                    {cashierEntryProducts.length} Produk Baru Input Kasir — Perlu Verifikasi Harga
+                  </p>
+                  <p className="text-body-sm text-amber-800">
+                    Kasir mendaftarkan barang berikut saat transaksi dengan harga beli sementara Rp 0. Periksa dan lengkapi Harga Beli serta verifikasi Harga Jual.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white/90 border border-amber-200 rounded-lg overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-amber-100/70 border-b border-amber-200 text-amber-950 text-xs uppercase tracking-wider">
+                    <th className="py-2.5 px-3 font-semibold">SKU / Barcode</th>
+                    <th className="py-2.5 px-3 font-semibold">Nama Barang</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Jumlah Awal (Kasir)</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Stok Sisa Saat Ini</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Harga Jual Sementara</th>
+                    <th className="py-2.5 px-3 font-semibold text-center">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-amber-200/70">
+                  {cashierEntryProducts.map((item) => (
+                    <tr key={item.id} className="hover:bg-amber-50/70 transition-colors">
+                      <td className="py-2.5 px-3 font-mono text-xs font-semibold text-amber-950">
+                        {item.sku}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-on-surface">
+                        {item.name}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-amber-900">
+                        {item.cashier_initial_stock ?? item.stock} {item.unit}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-semibold text-on-surface">
+                        {item.stock} {item.unit}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-semibold text-blue-800">
+                        Rp {item.sell_price?.toLocaleString('id-ID') || 0}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(item, true)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">price_check</span>
+                          <span>Periksa &amp; Atur Harga</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
         {products.filter(p => p.stock <= p.min_stock_alert).length > 0 && !loading && (
           <div className="bg-error/10 border border-error/20 rounded-xl p-4 flex items-center gap-3 text-error">
             <span className="material-symbols-outlined">warning</span>
@@ -567,7 +656,16 @@ export default function ManajemenProduk() {
                   paginatedProducts.map((p) => (
                     <tr key={p.id} className="border-b border-outline-variant/50 hover:bg-surface-container-lowest/50 transition-colors">
                       <td className="p-4 text-body-md text-on-surface font-mono text-sm">{p.sku}</td>
-                      <td className="p-4 text-title-sm font-medium text-on-surface">{p.name}</td>
+                      <td className="p-4 text-title-sm font-medium text-on-surface">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>{p.name}</span>
+                          {p.is_cashier_entry && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-900 border border-amber-300">
+                              Input Kasir
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="p-4 text-body-md text-on-surface text-right">
                         Rp {p.buy_price?.toLocaleString('id-ID') || 0}
                       </td>
@@ -673,6 +771,18 @@ export default function ManajemenProduk() {
             </div>
 
             <form onSubmit={handleSubmit} className="flex flex-col flex-1 p-6 gap-4">
+              {editingProduct?.is_cashier_entry && (
+                <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs">
+                  <span className="material-symbols-outlined text-[18px] text-amber-700 shrink-0 mt-0.5">info</span>
+                  <div>
+                    <span className="font-semibold block mb-0.5">Verifikasi Produk Input Kasir</span>
+                    <span>
+                      Jumlah Awal Kasir: <strong>{editingProduct.cashier_initial_stock ?? editingProduct.stock} {editingProduct.unit}</strong> | Stok Sisa: <strong>{editingProduct.stock} {editingProduct.unit}</strong>. Lengkapi Harga Beli dan pastikan Harga Jual sudah sesuai.
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-col gap-1.5">
                 <label className="text-label-md font-label-md text-on-surface-variant">Nama Produk</label>
                 <input
@@ -729,6 +839,7 @@ export default function ManajemenProduk() {
                     <span className="text-[11px] text-on-surface-variant/60">Maks. 100 Jt</span>
                   </div>
                   <input
+                    ref={buyPriceInputRef}
                     type="number"
                     value={buyPrice}
                     onChange={(e) => {
@@ -746,7 +857,11 @@ export default function ManajemenProduk() {
                       }
                       setBuyPrice(val < 0 ? 0 : val);
                     }}
-                    className="px-4 py-2 bg-surface-container-lowest border border-outline rounded-lg text-body-md focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-all"
+                    className={`px-4 py-2 rounded-lg text-body-md outline-none transition-all ${
+                      highlightPriceFields
+                        ? 'border-2 border-amber-500 ring-2 ring-amber-400/50 bg-amber-50/40 focus:border-amber-600'
+                        : 'bg-surface-container-lowest border border-outline focus:border-primary focus:ring-1 focus:ring-primary'
+                    }`}
                     min="0"
                     max="100000000"
                     required
@@ -774,7 +889,11 @@ export default function ManajemenProduk() {
                       }
                       setSellPrice(val < 0 ? 0 : val);
                     }}
-                    className="px-4 py-2 bg-surface-container-lowest border border-outline rounded-lg text-body-md focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-all"
+                    className={`px-4 py-2 rounded-lg text-body-md outline-none transition-all ${
+                      highlightPriceFields
+                        ? 'border-2 border-amber-500 ring-2 ring-amber-400/50 bg-amber-50/40 focus:border-amber-600'
+                        : 'bg-surface-container-lowest border border-outline focus:border-primary focus:ring-1 focus:ring-primary'
+                    }`}
                     min="0"
                     max="100000000"
                     required
@@ -850,7 +969,10 @@ export default function ManajemenProduk() {
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-outline-variant/30 mt-4">
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={() => {
+                    setIsModalOpen(false);
+                    setHighlightPriceFields(false);
+                  }}
                   className="px-4 py-2 rounded-lg text-primary font-label-lg hover:bg-primary/5 transition-colors"
                 >
                   Batal
@@ -859,7 +981,7 @@ export default function ManajemenProduk() {
                   type="submit"
                   className="bg-primary text-on-primary px-6 py-2 rounded-lg font-label-lg shadow hover:bg-primary/90 transition-colors"
                 >
-                  Simpan
+                  {editingProduct?.is_cashier_entry ? 'Simpan & Verifikasi Harga' : 'Simpan'}
                 </button>
               </div>
             </form>
