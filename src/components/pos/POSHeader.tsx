@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ClipboardCheck, LayoutDashboard } from 'lucide-react';
+import { ClipboardCheck, LayoutDashboard, Printer } from 'lucide-react';
 import { useOptionalAuth } from '../../contexts/AuthContext';
 import { CashierShift } from '../../services/cashierShiftService';
+import type { PrinterPaperSize } from '../../utils/printerConfig';
 
 interface POSHeaderProps {
   onOpenQty?: () => void;
@@ -17,6 +18,8 @@ interface POSHeaderProps {
   onOpenTutupKasir?: () => void;
   onOpenOpname?: () => void;
   opnameProgress?: { completed: number; total: number; pendingRecount: number } | null;
+  onOpenPrinterSettings?: () => void;
+  printerPaperSize?: PrinterPaperSize;
 }
 
 export default function POSHeader({
@@ -32,6 +35,8 @@ export default function POSHeader({
   onOpenTutupKasir,
   onOpenOpname,
   opnameProgress = null,
+  onOpenPrinterSettings,
+  printerPaperSize = '80mm',
 }: POSHeaderProps) {
   const [time, setTime] = useState(new Date());
   const auth = useOptionalAuth();
@@ -178,6 +183,21 @@ export default function POSHeader({
                 <span className="hidden sm:inline">Cek Fisik</span>
                 <span className="font-mono text-[11px] px-1.5 py-0.2 rounded bg-black/20">
                   {opnameProgress ? `${opnameProgress.completed}/${opnameProgress.total}` : '0/0'}
+                </span>
+              </button>
+            )}
+
+            {onOpenPrinterSettings && (
+              <button
+                type="button"
+                onClick={onOpenPrinterSettings}
+                title="Setting Printer Perangkat"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-container-lowest/15 hover:bg-surface-container-lowest/25 border border-surface-container-lowest/20 text-surface-container-lowest text-label-sm font-semibold transition active:scale-95 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-secondary-fixed shrink-0" />
+                <span className="hidden md:inline">Printer</span>
+                <span className="font-mono text-[10px] px-1 rounded bg-black/25 uppercase">
+                  {printerPaperSize}
                 </span>
               </button>
             )}

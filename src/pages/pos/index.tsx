@@ -14,6 +14,12 @@ import TutupKasirModal from '../../components/pos/TutupKasirModal';
 import EditItemPriceModal from '../../components/pos/EditItemPriceModal';
 import CashierNewProductModal from '../../components/pos/CashierNewProductModal';
 import OperatorOpnameDrawer from '../../components/pos/OperatorOpnameDrawer';
+import PrinterSettingsModal from '../../components/pos/PrinterSettingsModal';
+import {
+  getPrinterConfig,
+  PRINTER_CONFIG_EVENT,
+  type PrinterConfig,
+} from '../../utils/printerConfig';
 import { processCheckout } from '../../services/posCheckoutService';
 import { getMemberFinancials, MemberFinancials } from '../../services/posCreditService';
 import { holdTransaction, getParkedSales } from '../../services/posParkedService';
@@ -92,7 +98,9 @@ export default function POSPage() {
     bukaKasir: false,
     tutupKasir: false,
     opname: false,
+    printerSettings: false,
   });
+  const [printerConfig, setPrinterConfig] = useState<PrinterConfig>(() => getPrinterConfig());
   const [opnameTasks, setOpnameTasks] = useState<OperatorBlindTask[]>([]);
   const [isLoadingOpname, setIsLoadingOpname] = useState(false);
   const [initialPaymentMethod, setInitialPaymentMethod] = useState('Tunai');
@@ -333,7 +341,7 @@ export default function POSPage() {
   useEffect(() => {
     const handleGlobalKeydown = (e: KeyboardEvent) => {
       // Don't trigger if a modal is open
-      if (editingPriceItem || newProductModal.isOpen || modals.qty || modals.camera || modals.receipt || modals.splitPayment || modals.parked || modals.bukaKasir || modals.tutupKasir || modals.opname) return;
+      if (editingPriceItem || newProductModal.isOpen || modals.qty || modals.camera || modals.receipt || modals.splitPayment || modals.parked || modals.bukaKasir || modals.tutupKasir || modals.opname || modals.printerSettings) return;
       
       if (e.key === 'F1') {
         e.preventDefault();
@@ -388,6 +396,15 @@ export default function POSPage() {
     window.addEventListener('keydown', handleGlobalKeydown);
     return () => window.removeEventListener('keydown', handleGlobalKeydown);
   }, [modals, editingPriceItem, newProductModal.isOpen, cart, activeShift, handleHoldTransaction, showToast, selectedMember]);
+
+  useEffect(() => {
+    const handlePrinterChange = (e: Event) => {
+      const detail = (e as CustomEvent<PrinterConfig>).detail;
+      setPrinterConfig(detail || getPrinterConfig());
+    };
+    window.addEventListener(PRINTER_CONFIG_EVENT, handlePrinterChange);
+    return () => window.removeEventListener(PRINTER_CONFIG_EVENT, handlePrinterChange);
+  }, []);
 
   const openNewProductModal = useCallback((prefillSku = '') => {
     if (!activeShift) {
@@ -554,6 +571,8 @@ export default function POSPage() {
         activeShift={activeShift}
         onOpenBukaKasir={() => setModals(m => ({ ...m, bukaKasir: true }))}
         onOpenTutupKasir={() => setModals(m => ({ ...m, tutupKasir: true }))}
+        onOpenPrinterSettings={() => setModals(m => ({ ...m, printerSettings: true }))}
+        printerPaperSize={printerConfig.paperSize}
         onOpenOpname={canAccessOpname ? () => setModals(m => ({ ...m, opname: true })) : undefined}
         opnameProgress={
           canAccessOpname
@@ -716,6 +735,8 @@ export default function POSPage() {
         cashierName={activeShift?.cashier_name || currentCashier?.nama || 'Kasir POS'}
         profile={koperasiProfile}
         discountPercentage={memberDiscountPercentage}
+        printerConfig={printerConfig}
+        paperSize={printerConfig.paperSize}
         onClose={() => {
           setModals(m => ({...m, receipt: false}));
           setCart([]);
@@ -839,6 +860,15 @@ export default function POSPage() {
           );
           setTimeout(() => searchInputRef.current?.focus(), 100);
         }}
+      />
+
+      <PrinterSettingsModal
+        isOpen={modals.printerSettings}
+        onClose={() => {
+          setModals(m => ({ ...m, printerSettings: false }));
+          setTimeout(() => searchInputRef.current?.focus(), 100);
+        }}
+        onSaved={(savedConfig) => setPrinterConfig(savedConfig)}
       />
 
       {/* Drawer Tugas Cek Fisik Harian (Blind Count) */}
