@@ -59,21 +59,6 @@ export default function POSHeader({
     <header className="bg-primary-container text-surface-container-lowest border-b border-outline-variant/20 sticky top-0 z-30 shadow-md">
       <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2.5 pr-4 border-r border-outline-variant/30">
-            <img
-              alt="SIMKOP Emblem Logo"
-              className="w-8 h-8 rounded-lg object-contain shadow-sm bg-primary/40 p-0.5"
-              src="https://lh3.googleusercontent.com/aida/AEtjO1Whd4pgw9HaEqo5kTz-K1k9wAvARqNSndzwEF2qeSixP4bMzxmHYzGOt6aEnmKBK8UFFm9gdbBNTQj-IuYT58Ddl5IQ6REz9WEwXGClnIFa7IZl8SDyxhhuVOlHgmjGlVz639yNipzdPHtO0O5MR5zs9Nx8ldeOQinwmXp6WGmdP7ezP_u7f0o1KunLV1IAW1e6DjC2FeGWQlQqVqZzqndr2T83WCMDpTUp4oZgCj8jZyDPhGzVa-SwGEuM"
-            />
-            <div>
-              <div className="font-title-md text-title-md tracking-tight text-surface-container-lowest leading-tight">
-                SIMKOP Enterprise
-              </div>
-              <div className="text-[10px] font-mono uppercase tracking-widest text-secondary-fixed">
-                POS Kasir Toko v3.4
-              </div>
-            </div>
-          </div>
           {activeShift ? (
             <div className="flex items-center gap-2">
               <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-lg bg-surface-container-lowest/10 border border-surface-container-lowest/15 text-body-sm font-body-sm">
