@@ -100,9 +100,10 @@ function incrementSaleNumber(saleNumber: string, offset = 1): string {
 }
 
 export const onRequestPost: AppPagesFunction = async ({ request, env, data }) => {
-  if (!data.user) {
-    return jsonResponse({ error: 'Unauthorized: Sesi tidak ditemukan.' }, 401);
-  }
+  try {
+    if (!data.user) {
+      return jsonResponse({ error: 'Unauthorized: Sesi tidak ditemukan.' }, 401);
+    }
   if (data.user.role !== 'admin' && !data.user.can_access_pos) {
     return jsonResponse(
       { error: 'Forbidden: Anda tidak memiliki akses kasir POS.' },
@@ -407,11 +408,25 @@ export const onRequestPost: AppPagesFunction = async ({ request, env, data }) =>
     }
   }
 
-  // 5. Resolve active shift
-  const effectiveCashierId =
-    typeof body.cashier_id === 'string' && body.cashier_id.trim() && data.user.role === 'admin'
-      ? body.cashier_id.trim()
-      : data.user.id;
+  // 5. Resolve active shift & validate cashier_id FK against users(id)
+  let effectiveCashierId = data.user.id;
+  if (
+    typeof body.cashier_id === 'string' &&
+    body.cashier_id.trim() &&
+    data.user.role === 'admin'
+  ) {
+    const requestedCashierId = body.cashier_id.trim();
+    if (requestedCashierId !== data.user.id) {
+      const cashierUser = await env.DB.prepare(
+        'SELECT id FROM users WHERE id = ? LIMIT 1'
+      )
+        .bind(requestedCashierId)
+        .first<{ id: string }>();
+      if (cashierUser?.id) {
+        effectiveCashierId = cashierUser.id;
+      }
+    }
+  }
 
   const requestedShiftId =
     typeof body.shift_id === 'string' && body.shift_id.trim()
@@ -747,23 +762,40 @@ export const onRequestPost: AppPagesFunction = async ({ request, env, data }) =>
       const msg = err instanceof Error ? err.message : String(err);
       lastErrorMsg = msg;
 
-      if (msg.includes('NOT NULL constraint failed: products.stock')) {
+      if (/NOT NULL constraint failed.*stock/i.test(msg)) {
         return jsonResponse(
           { error: 'Stok produk tidak mencukupi (konflik transaksi bersamaan).' },
           409
         );
       }
-      if (msg.includes('NOT NULL constraint failed: member_deposits.balance')) {
+      if (/NOT NULL constraint failed.*balance/i.test(msg)) {
         return jsonResponse(
           { error: 'Saldo Simpanan Belanja tidak mencukupi (konflik transaksi bersamaan).' },
           409
         );
       }
-      if (msg.includes('UNIQUE constraint failed: sales.sale_number') && attempt < 3) {
+      if (/UNIQUE constraint failed.*sale_number/i.test(msg) && attempt < 3) {
         saleNumber = incrementSaleNumber(saleNumber, 1);
         continue;
       }
-      throw err;
+      if (/FOREIGN KEY constraint failed/i.test(msg)) {
+        console.error('[POS Checkout FK Error]', msg);
+        return jsonResponse(
+          {
+            error: `Referensi data transaksi tidak valid (Foreign Key): ${msg}`,
+            detail: msg,
+          },
+          400
+        );
+      }
+      console.error('[POS Checkout Batch Error]', msg, err);
+      return jsonResponse(
+        {
+          error: `Gagal menyimpan transaksi checkout ke database: ${msg}`,
+          detail: msg,
+        },
+        500
+      );
     }
   }
 
@@ -774,26 +806,30 @@ export const onRequestPost: AppPagesFunction = async ({ request, env, data }) =>
     );
   }
 
-  await writeAuditLog(env.DB, {
-    userId: data.user.id,
-    userEmail: data.user.email,
-    performerName: data.user.full_name,
-    tableName: 'sales',
-    recordId: saleId,
-    action: 'POS_CHECKOUT',
-    newData: {
-      sale_number: saleNumber,
-      member_id: memberId,
-      shift_id: activeShiftId,
-      total_amount: totalAmount,
-      paid_cash: effectivePaidCash,
-      paid_deposit: paidDeposit,
-      paid_credit: paidCredit,
-      payment_scheme: paymentScheme,
-      transaction_date: txDate,
-    },
-    notes: `Checkout POS ${saleNumber}: Total Rp ${totalAmount.toLocaleString('id-ID')} (${paymentScheme})`,
-  });
+  try {
+    await writeAuditLog(env.DB, {
+      userId: data.user.id,
+      userEmail: data.user.email,
+      performerName: data.user.full_name,
+      tableName: 'sales',
+      recordId: saleId,
+      action: 'POS_CHECKOUT',
+      newData: {
+        sale_number: saleNumber,
+        member_id: memberId,
+        shift_id: activeShiftId,
+        total_amount: totalAmount,
+        paid_cash: effectivePaidCash,
+        paid_deposit: paidDeposit,
+        paid_credit: paidCredit,
+        payment_scheme: paymentScheme,
+        transaction_date: txDate,
+      },
+      notes: `Checkout POS ${saleNumber}: Total Rp ${totalAmount.toLocaleString('id-ID')} (${paymentScheme})`,
+    });
+  } catch (auditErr) {
+    console.warn('[POS Checkout Audit Warning]', auditErr);
+  }
 
   return jsonResponse(
     {
@@ -817,4 +853,15 @@ export const onRequestPost: AppPagesFunction = async ({ request, env, data }) =>
     },
     201
   );
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err ?? 'Unknown error');
+    console.error('[POS Checkout Error]', detail, err);
+    return jsonResponse(
+      {
+        error: `Gagal memproses checkout POS: ${detail}`,
+        detail,
+      },
+      500
+    );
+  }
 };

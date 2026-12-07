@@ -139,7 +139,17 @@ export const onRequest: AppPagesFunction = async (context) => {
 
     return await context.next();
   } catch (err) {
-    console.error('[API Middleware Error]', err);
-    return jsonResponse({ error: 'Terjadi kesalahan internal pada server.' }, 500);
+    const pathname = normalizePath(new URL(request.url).pathname);
+    const detail = err instanceof Error ? err.message : String(err ?? '');
+    console.error(`[API Middleware Error] ${request.method} ${pathname}:`, err);
+    return jsonResponse(
+      {
+        error: detail
+          ? `Terjadi kesalahan internal pada server: ${detail}`
+          : 'Terjadi kesalahan internal pada server.',
+        detail: detail || undefined,
+      },
+      500
+    );
   }
 };

@@ -30,7 +30,7 @@ export const onRequestPost: AppPagesFunction = async ({ env, data }) => {
     }
   } catch (err) {
     if (!isMissingSessionLockSchemaError(err)) {
-      throw err;
+      console.warn('[Auth Heartbeat Non-Fatal Warning]', err);
     }
   }
 
