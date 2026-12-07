@@ -1,6 +1,7 @@
 import { requireAdmin, writeAuditLog } from '../../lib/audit';
 import { jsonResponse } from '../../lib/auth';
 import { parseJsonBody, toIntRupiah } from '../../lib/d1Helpers';
+import { isMissingCashierEntrySchemaError } from '../../lib/productSchema';
 import type { AppPagesFunction } from '../../lib/types';
 
 interface ProductJoinedRow {
@@ -15,11 +16,11 @@ interface ProductJoinedRow {
   stock: number;
   min_stock_alert: number;
   is_active: number;
-  is_cashier_entry: number;
-  cashier_initial_stock: number | null;
-  cashier_entry_note: string | null;
-  cashier_entered_by: string | null;
-  cashier_entered_at: string | null;
+  is_cashier_entry?: number;
+  cashier_initial_stock?: number | null;
+  cashier_entry_note?: string | null;
+  cashier_entered_by?: string | null;
+  cashier_entered_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -54,34 +55,63 @@ function serializeProduct(row: ProductJoinedRow) {
 }
 
 async function fetchProductById(db: D1Database, id: string): Promise<ProductJoinedRow | null> {
-  return db
-    .prepare(
-      `SELECT
-         p.id,
-         p.sku,
-         p.name,
-         p.category_id,
-         pc.name AS category_name,
-         p.unit,
-         p.buy_price,
-         p.sell_price,
-         p.stock,
-         p.min_stock_alert,
-         p.is_active,
-         p.is_cashier_entry,
-         p.cashier_initial_stock,
-         p.cashier_entry_note,
-         p.cashier_entered_by,
-         p.cashier_entered_at,
-         p.created_at,
-         p.updated_at
-       FROM products p
-       LEFT JOIN product_categories pc ON pc.id = p.category_id
-       WHERE p.id = ?
-       LIMIT 1`
-    )
-    .bind(id)
-    .first<ProductJoinedRow>();
+  try {
+    return await db
+      .prepare(
+        `SELECT
+           p.id,
+           p.sku,
+           p.name,
+           p.category_id,
+           pc.name AS category_name,
+           p.unit,
+           p.buy_price,
+           p.sell_price,
+           p.stock,
+           p.min_stock_alert,
+           p.is_active,
+           p.is_cashier_entry,
+           p.cashier_initial_stock,
+           p.cashier_entry_note,
+           p.cashier_entered_by,
+           p.cashier_entered_at,
+           p.created_at,
+           p.updated_at
+         FROM products p
+         LEFT JOIN product_categories pc ON pc.id = p.category_id
+         WHERE p.id = ?
+         LIMIT 1`
+      )
+      .bind(id)
+      .first<ProductJoinedRow>();
+  } catch (err) {
+    if (!isMissingCashierEntrySchemaError(err)) {
+      throw err;
+    }
+    return db
+      .prepare(
+        `SELECT
+           p.id,
+           p.sku,
+           p.name,
+           p.category_id,
+           pc.name AS category_name,
+           p.unit,
+           p.buy_price,
+           p.sell_price,
+           p.stock,
+           p.min_stock_alert,
+           p.is_active,
+           p.created_at,
+           p.updated_at
+         FROM products p
+         LEFT JOIN product_categories pc ON pc.id = p.category_id
+         WHERE p.id = ?
+         LIMIT 1`
+      )
+      .bind(id)
+      .first<ProductJoinedRow>();
+  }
 }
 
 export const onRequestGet: AppPagesFunction = async ({ params, env, data }) => {
@@ -207,36 +237,63 @@ export const onRequestPut: AppPagesFunction = async (context) => {
 
   const nowIso = new Date().toISOString();
 
-  await env.DB.prepare(
-    `UPDATE products
-     SET sku = ?, name = ?, category_id = ?, unit = ?,
-         buy_price = ?, sell_price = ?, stock = ?,
-         min_stock_alert = ?, is_active = ?, is_cashier_entry = ?, updated_at = ?
-     WHERE id = ?`
-  )
-    .bind(
-      sku,
-      name,
-      categoryId,
-      unit,
-      buyPrice,
-      sellPrice,
-      stock,
-      minStockAlert,
-      isActive,
-      isCashierEntry,
-      nowIso,
-      id
-    )
-    .run();
-
-  if (Number(existing.is_cashier_entry ?? 0) === 1 && isCashierEntry === 0) {
+  try {
     await env.DB.prepare(
-      `UPDATE cashier_product_notifications
-       SET is_resolved = 1, resolved_by = ?, resolved_at = ?
-       WHERE product_id = ? AND is_resolved = 0`
+      `UPDATE products
+       SET sku = ?, name = ?, category_id = ?, unit = ?,
+           buy_price = ?, sell_price = ?, stock = ?,
+           min_stock_alert = ?, is_active = ?, is_cashier_entry = ?, updated_at = ?
+       WHERE id = ?`
     )
-      .bind(data.user.id, nowIso, id)
+      .bind(
+        sku,
+        name,
+        categoryId,
+        unit,
+        buyPrice,
+        sellPrice,
+        stock,
+        minStockAlert,
+        isActive,
+        isCashierEntry,
+        nowIso,
+        id
+      )
+      .run();
+
+    if (Number(existing.is_cashier_entry ?? 0) === 1 && isCashierEntry === 0) {
+      await env.DB.prepare(
+        `UPDATE cashier_product_notifications
+         SET is_resolved = 1, resolved_by = ?, resolved_at = ?
+         WHERE product_id = ? AND is_resolved = 0`
+      )
+        .bind(data.user.id, nowIso, id)
+        .run();
+    }
+  } catch (err) {
+    if (!isMissingCashierEntrySchemaError(err)) {
+      throw err;
+    }
+    await env.DB.prepare(
+      `UPDATE products
+       SET sku = ?, name = ?, category_id = ?, unit = ?,
+           buy_price = ?, sell_price = ?, stock = ?,
+           min_stock_alert = ?, is_active = ?, updated_at = ?
+       WHERE id = ?`
+    )
+      .bind(
+        sku,
+        name,
+        categoryId,
+        unit,
+        buyPrice,
+        sellPrice,
+        stock,
+        minStockAlert,
+        isActive,
+        nowIso,
+        id
+      )
       .run();
   }
 

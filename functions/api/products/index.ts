@@ -1,6 +1,7 @@
 import { requireAdmin, writeAuditLog } from '../../lib/audit';
 import { jsonResponse } from '../../lib/auth';
 import { executeChunkedBatch, parseJsonBody, toIntRupiah } from '../../lib/d1Helpers';
+import { isMissingCashierEntrySchemaError } from '../../lib/productSchema';
 import type { AppPagesFunction } from '../../lib/types';
 
 interface ProductJoinedRow {
@@ -15,11 +16,11 @@ interface ProductJoinedRow {
   stock: number;
   min_stock_alert: number;
   is_active: number;
-  is_cashier_entry: number;
-  cashier_initial_stock: number | null;
-  cashier_entry_note: string | null;
-  cashier_entered_by: string | null;
-  cashier_entered_at: string | null;
+  is_cashier_entry?: number;
+  cashier_initial_stock?: number | null;
+  cashier_entry_note?: string | null;
+  cashier_entered_by?: string | null;
+  cashier_entered_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -88,33 +89,62 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-  const res = await env.DB.prepare(
-    `SELECT
-       p.id,
-       p.sku,
-       p.name,
-       p.category_id,
-       pc.name AS category_name,
-       p.unit,
-       p.buy_price,
-       p.sell_price,
-       p.stock,
-       p.min_stock_alert,
-       p.is_active,
-       p.is_cashier_entry,
-       p.cashier_initial_stock,
-       p.cashier_entry_note,
-       p.cashier_entered_by,
-       p.cashier_entered_at,
-       p.created_at,
-       p.updated_at
-     FROM products p
-     LEFT JOIN product_categories pc ON pc.id = p.category_id
-     ${whereSql}
-     ORDER BY p.name ASC, p.created_at ASC`
-  )
-    .bind(...bindings)
-    .all<ProductJoinedRow>();
+  let res: D1Result<ProductJoinedRow>;
+  try {
+    res = await env.DB.prepare(
+      `SELECT
+         p.id,
+         p.sku,
+         p.name,
+         p.category_id,
+         pc.name AS category_name,
+         p.unit,
+         p.buy_price,
+         p.sell_price,
+         p.stock,
+         p.min_stock_alert,
+         p.is_active,
+         p.is_cashier_entry,
+         p.cashier_initial_stock,
+         p.cashier_entry_note,
+         p.cashier_entered_by,
+         p.cashier_entered_at,
+         p.created_at,
+         p.updated_at
+       FROM products p
+       LEFT JOIN product_categories pc ON pc.id = p.category_id
+       ${whereSql}
+       ORDER BY p.name ASC, p.created_at ASC`
+    )
+      .bind(...bindings)
+      .all<ProductJoinedRow>();
+  } catch (err) {
+    if (!isMissingCashierEntrySchemaError(err)) {
+      throw err;
+    }
+    res = await env.DB.prepare(
+      `SELECT
+         p.id,
+         p.sku,
+         p.name,
+         p.category_id,
+         pc.name AS category_name,
+         p.unit,
+         p.buy_price,
+         p.sell_price,
+         p.stock,
+         p.min_stock_alert,
+         p.is_active,
+         p.created_at,
+         p.updated_at
+       FROM products p
+       LEFT JOIN product_categories pc ON pc.id = p.category_id
+       ${whereSql}
+       ORDER BY p.name ASC, p.created_at ASC`
+    )
+      .bind(...bindings)
+      .all<ProductJoinedRow>();
+  }
 
   const products = (res.results ?? []).map(serializeProduct);
   return jsonResponse({ products, total: products.length }, 200);
@@ -510,52 +540,81 @@ export const onRequestPost: AppPagesFunction = async (context) => {
   }
 
   const id = crypto.randomUUID();
-  await env.DB.prepare(
-    `INSERT INTO products (
-       id, sku, name, category_id, unit, buy_price, sell_price,
-       stock, min_stock_alert, is_active,
-       is_cashier_entry, cashier_initial_stock, cashier_entry_note,
-       cashier_entered_by, cashier_entered_at,
-       created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(
-      id,
-      sku,
-      name,
-      categoryId,
-      unit,
-      buyPrice,
-      sellPrice,
-      stock,
-      minStockAlert,
-      isActive,
-      isCashierEntry ? 1 : 0,
-      cashierInitialStock,
-      cashierEntryNote,
-      cashierEnteredBy,
-      cashierEnteredAt,
-      nowIso,
-      nowIso
-    )
-    .run();
-
-  if (isCashierEntry) {
+  let persistedCashierSchema = true;
+  try {
     await env.DB.prepare(
-      `INSERT INTO cashier_product_notifications (
-         id, product_id, sku, product_name, initial_stock, sell_price,
-         created_by, created_by_name, is_resolved, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+      `INSERT INTO products (
+         id, sku, name, category_id, unit, buy_price, sell_price,
+         stock, min_stock_alert, is_active,
+         is_cashier_entry, cashier_initial_stock, cashier_entry_note,
+         cashier_entered_by, cashier_entered_at,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
-        crypto.randomUUID(),
         id,
         sku,
         name,
-        cashierInitialStock ?? stock,
+        categoryId,
+        unit,
+        buyPrice,
         sellPrice,
-        data.user.id,
-        data.user.full_name || data.user.email,
+        stock,
+        minStockAlert,
+        isActive,
+        isCashierEntry ? 1 : 0,
+        cashierInitialStock,
+        cashierEntryNote,
+        cashierEnteredBy,
+        cashierEnteredAt,
+        nowIso,
+        nowIso
+      )
+      .run();
+
+    if (isCashierEntry) {
+      await env.DB.prepare(
+        `INSERT INTO cashier_product_notifications (
+           id, product_id, sku, product_name, initial_stock, sell_price,
+           created_by, created_by_name, is_resolved, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+      )
+        .bind(
+          crypto.randomUUID(),
+          id,
+          sku,
+          name,
+          cashierInitialStock ?? stock,
+          sellPrice,
+          data.user.id,
+          data.user.full_name || data.user.email,
+          nowIso
+        )
+        .run();
+    }
+  } catch (err) {
+    if (!isMissingCashierEntrySchemaError(err)) {
+      throw err;
+    }
+    persistedCashierSchema = false;
+    await env.DB.prepare(
+      `INSERT INTO products (
+         id, sku, name, category_id, unit, buy_price, sell_price,
+         stock, min_stock_alert, is_active, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        id,
+        sku,
+        name,
+        categoryId,
+        unit,
+        buyPrice,
+        sellPrice,
+        stock,
+        minStockAlert,
+        isActive,
+        nowIso,
         nowIso
       )
       .run();
@@ -573,11 +632,11 @@ export const onRequestPost: AppPagesFunction = async (context) => {
     stock,
     min_stock_alert: minStockAlert,
     is_active: isActive,
-    is_cashier_entry: isCashierEntry ? 1 : 0,
-    cashier_initial_stock: cashierInitialStock,
-    cashier_entry_note: cashierEntryNote,
-    cashier_entered_by: cashierEnteredBy,
-    cashier_entered_at: cashierEnteredAt,
+    is_cashier_entry: persistedCashierSchema && isCashierEntry ? 1 : 0,
+    cashier_initial_stock: persistedCashierSchema ? cashierInitialStock : null,
+    cashier_entry_note: persistedCashierSchema ? cashierEntryNote : null,
+    cashier_entered_by: persistedCashierSchema ? cashierEnteredBy : null,
+    cashier_entered_at: persistedCashierSchema ? cashierEnteredAt : null,
     created_at: nowIso,
     updated_at: nowIso,
   });

@@ -100,10 +100,17 @@ export default function POSPage() {
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const loadProductCatalog = useCallback(() => {
-    import('../../services/koperasiService').then(s => {
-      s.getProduk().then(data => setProducts(data.filter(p => p.is_active && p.stock > 0)));
-    });
-  }, []);
+    import('../../services/koperasiService')
+      .then(s => s.getProduk())
+      .then(data => setProducts(data.filter(p => p.is_active && p.stock > 0)))
+      .catch(err => {
+        console.error('Failed to load POS product catalog', err);
+        showToast(
+          err instanceof Error ? err.message : 'Gagal memuat katalog produk POS.',
+          'error'
+        );
+      });
+  }, [showToast]);
 
   const refreshParkedCount = useCallback(async () => {
     try {

@@ -88,6 +88,10 @@ export default function ManajemenProduk() {
       setCategories(catData);
     } catch (error) {
       console.error('Failed to fetch products', error);
+      showToast(
+        error instanceof Error ? error.message : 'Gagal memuat data katalog produk.',
+        'error'
+      );
     } finally {
       setLoading(false);
     }
