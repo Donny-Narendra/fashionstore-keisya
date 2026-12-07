@@ -15,6 +15,11 @@ interface ProductJoinedRow {
   stock: number;
   min_stock_alert: number;
   is_active: number;
+  is_cashier_entry: number;
+  cashier_initial_stock: number | null;
+  cashier_entry_note: string | null;
+  cashier_entered_by: string | null;
+  cashier_entered_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -35,6 +40,14 @@ function serializeProduct(row: ProductJoinedRow) {
     stock: Number(row.stock ?? 0),
     min_stock_alert: Number(row.min_stock_alert ?? 5),
     is_active: Number(row.is_active) === 1,
+    is_cashier_entry: Number(row.is_cashier_entry ?? 0) === 1,
+    cashier_initial_stock:
+      row.cashier_initial_stock !== null && row.cashier_initial_stock !== undefined
+        ? Number(row.cashier_initial_stock)
+        : null,
+    cashier_entry_note: row.cashier_entry_note ?? null,
+    cashier_entered_by: row.cashier_entered_by ?? null,
+    cashier_entered_at: row.cashier_entered_at ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -88,6 +101,11 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
        p.stock,
        p.min_stock_alert,
        p.is_active,
+       p.is_cashier_entry,
+       p.cashier_initial_stock,
+       p.cashier_entry_note,
+       p.cashier_entered_by,
+       p.cashier_entered_at,
        p.created_at,
        p.updated_at
      FROM products p
@@ -120,9 +138,6 @@ export const onRequestPost: AppPagesFunction = async (context) => {
     return jsonResponse({ error: 'Unauthorized: Sesi tidak ditemukan.' }, 401);
   }
 
-  const adminErr = requireAdmin(context);
-  if (adminErr) return adminErr;
-
   const body = await parseJsonBody(request);
   if (!body) {
     return jsonResponse({ error: 'Format body JSON tidak valid.' }, 400);
@@ -130,8 +145,11 @@ export const onRequestPost: AppPagesFunction = async (context) => {
 
   const nowIso = new Date().toISOString();
 
-  // Optional bulk utilities for ManajemenProduk inventory tools
+  // Optional bulk utilities for ManajemenProduk inventory tools (admin only)
   if (!Array.isArray(body.products) && typeof body.action === 'string') {
+    const adminErr = requireAdmin(context);
+    if (adminErr) return adminErr;
+
     const action = body.action.trim().toLowerCase();
 
     if (action === 'bulk_set_stock') {
@@ -222,8 +240,11 @@ export const onRequestPost: AppPagesFunction = async (context) => {
     }
   }
 
-  // Batch upsert mode (Excel catalog import)
+  // Batch upsert mode (Excel catalog import, admin only)
   if (Array.isArray(body.products)) {
+    const adminErr = requireAdmin(context);
+    if (adminErr) return adminErr;
+
     const rawList = body.products as unknown[];
     const uniqueMap = new Map<string, NormalizedProductInput>();
     let duplicateMergedCount = 0;
@@ -395,7 +416,24 @@ export const onRequestPost: AppPagesFunction = async (context) => {
     );
   }
 
-  // Single product insert
+  // Single product insert (admin or POS-enabled operator in cashier-entry mode)
+  const isOperator = data.user.role === 'operator';
+  if (isOperator) {
+    if (!data.user.can_access_pos) {
+      return jsonResponse(
+        { error: 'Forbidden: Akun operator tidak memiliki izin akses Kasir POS.' },
+        403
+      );
+    }
+  } else {
+    const adminErr = requireAdmin(context);
+    if (adminErr) return adminErr;
+  }
+
+  const isCashierEntry = isOperator
+    ? true
+    : body.is_cashier_entry === true || body.is_cashier_entry === 1;
+
   const sku = typeof body.sku === 'string' ? body.sku.trim() : '';
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   const unit =
@@ -409,11 +447,37 @@ export const onRequestPost: AppPagesFunction = async (context) => {
     return jsonResponse({ error: 'SKU dan nama produk wajib diisi.' }, 400);
   }
 
-  const buyPrice = toIntRupiah(body.buy_price, 0);
+  let buyPrice = toIntRupiah(body.buy_price, 0);
   const sellPrice = toIntRupiah(body.sell_price, 0);
-  const stock = toIntRupiah(body.stock, 0);
+  let stock = toIntRupiah(body.stock, 0);
   const minStockAlert = toIntRupiah(body.min_stock_alert, 5);
-  const isActive = body.is_active === false || body.is_active === 0 ? 0 : 1;
+  let isActive = body.is_active === false || body.is_active === 0 ? 0 : 1;
+
+  let cashierInitialStock: number | null = null;
+  let cashierEntryNote: string | null = null;
+  let cashierEnteredBy: string | null = null;
+  let cashierEnteredAt: string | null = null;
+
+  if (isCashierEntry) {
+    // Kasir darurat tidak menginput harga beli (diset sementara 0) dan wajib mengisi stok awal >= 1
+    buyPrice = 0;
+    const initialStock = toIntRupiah(body.initial_stock ?? body.stock, 0);
+    if (initialStock < 1 || initialStock > 100000) {
+      return jsonResponse(
+        { error: 'Jumlah awal di rak wajib antara 1 hingga 100.000 unit.' },
+        400
+      );
+    }
+    stock = initialStock;
+    isActive = 1;
+    cashierInitialStock = initialStock;
+    cashierEntryNote =
+      typeof body.cashier_entry_note === 'string' && body.cashier_entry_note.trim()
+        ? body.cashier_entry_note.trim()
+        : null;
+    cashierEnteredBy = data.user.id;
+    cashierEnteredAt = nowIso;
+  }
 
   if (buyPrice < 0 || sellPrice < 0 || stock < 0 || minStockAlert < 0) {
     return jsonResponse(
@@ -449,8 +513,11 @@ export const onRequestPost: AppPagesFunction = async (context) => {
   await env.DB.prepare(
     `INSERT INTO products (
        id, sku, name, category_id, unit, buy_price, sell_price,
-       stock, min_stock_alert, is_active, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       stock, min_stock_alert, is_active,
+       is_cashier_entry, cashier_initial_stock, cashier_entry_note,
+       cashier_entered_by, cashier_entered_at,
+       created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
@@ -463,10 +530,36 @@ export const onRequestPost: AppPagesFunction = async (context) => {
       stock,
       minStockAlert,
       isActive,
+      isCashierEntry ? 1 : 0,
+      cashierInitialStock,
+      cashierEntryNote,
+      cashierEnteredBy,
+      cashierEnteredAt,
       nowIso,
       nowIso
     )
     .run();
+
+  if (isCashierEntry) {
+    await env.DB.prepare(
+      `INSERT INTO cashier_product_notifications (
+         id, product_id, sku, product_name, initial_stock, sell_price,
+         created_by, created_by_name, is_resolved, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    )
+      .bind(
+        crypto.randomUUID(),
+        id,
+        sku,
+        name,
+        cashierInitialStock ?? stock,
+        sellPrice,
+        data.user.id,
+        data.user.full_name || data.user.email,
+        nowIso
+      )
+      .run();
+  }
 
   const product = serializeProduct({
     id,
@@ -480,6 +573,11 @@ export const onRequestPost: AppPagesFunction = async (context) => {
     stock,
     min_stock_alert: minStockAlert,
     is_active: isActive,
+    is_cashier_entry: isCashierEntry ? 1 : 0,
+    cashier_initial_stock: cashierInitialStock,
+    cashier_entry_note: cashierEntryNote,
+    cashier_entered_by: cashierEnteredBy,
+    cashier_entered_at: cashierEnteredAt,
     created_at: nowIso,
     updated_at: nowIso,
   });
@@ -490,9 +588,11 @@ export const onRequestPost: AppPagesFunction = async (context) => {
     performerName: data.user.full_name,
     tableName: 'products',
     recordId: id,
-    action: 'CREATE',
+    action: isCashierEntry ? 'CASHIER_CREATE' : 'CREATE',
     newData: product,
-    notes: `Tambah produk baru: ${sku} - ${name}`,
+    notes: isCashierEntry
+      ? `Input barang baru darurat kasir: ${sku} - ${name} (Stok awal: ${stock} ${unit})`
+      : `Tambah produk baru: ${sku} - ${name}`,
   });
 
   return jsonResponse({ product }, 201);

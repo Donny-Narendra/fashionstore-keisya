@@ -15,6 +15,11 @@ interface ProductJoinedRow {
   stock: number;
   min_stock_alert: number;
   is_active: number;
+  is_cashier_entry: number;
+  cashier_initial_stock: number | null;
+  cashier_entry_note: string | null;
+  cashier_entered_by: string | null;
+  cashier_entered_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -35,6 +40,14 @@ function serializeProduct(row: ProductJoinedRow) {
     stock: Number(row.stock ?? 0),
     min_stock_alert: Number(row.min_stock_alert ?? 5),
     is_active: Number(row.is_active) === 1,
+    is_cashier_entry: Number(row.is_cashier_entry ?? 0) === 1,
+    cashier_initial_stock:
+      row.cashier_initial_stock !== null && row.cashier_initial_stock !== undefined
+        ? Number(row.cashier_initial_stock)
+        : null,
+    cashier_entry_note: row.cashier_entry_note ?? null,
+    cashier_entered_by: row.cashier_entered_by ?? null,
+    cashier_entered_at: row.cashier_entered_at ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -55,6 +68,11 @@ async function fetchProductById(db: D1Database, id: string): Promise<ProductJoin
          p.stock,
          p.min_stock_alert,
          p.is_active,
+         p.is_cashier_entry,
+         p.cashier_initial_stock,
+         p.cashier_entry_note,
+         p.cashier_entered_by,
+         p.cashier_entered_at,
          p.created_at,
          p.updated_at
        FROM products p
@@ -170,6 +188,16 @@ export const onRequestPut: AppPagesFunction = async (context) => {
         : 1
       : existing.is_active;
 
+  let isCashierEntry = Number(existing.is_cashier_entry ?? 0) === 1 ? 1 : 0;
+  if (body.is_cashier_entry !== undefined) {
+    isCashierEntry = body.is_cashier_entry === true || body.is_cashier_entry === 1 ? 1 : 0;
+  } else if (
+    isCashierEntry === 1 &&
+    (body.buy_price !== undefined || body.sell_price !== undefined)
+  ) {
+    isCashierEntry = 0;
+  }
+
   if (buyPrice < 0 || sellPrice < 0 || stock < 0 || minStockAlert < 0) {
     return jsonResponse(
       { error: 'Harga beli, harga jual, stok, dan min stok alert tidak boleh negatif.' },
@@ -183,7 +211,7 @@ export const onRequestPut: AppPagesFunction = async (context) => {
     `UPDATE products
      SET sku = ?, name = ?, category_id = ?, unit = ?,
          buy_price = ?, sell_price = ?, stock = ?,
-         min_stock_alert = ?, is_active = ?, updated_at = ?
+         min_stock_alert = ?, is_active = ?, is_cashier_entry = ?, updated_at = ?
      WHERE id = ?`
   )
     .bind(
@@ -196,10 +224,21 @@ export const onRequestPut: AppPagesFunction = async (context) => {
       stock,
       minStockAlert,
       isActive,
+      isCashierEntry,
       nowIso,
       id
     )
     .run();
+
+  if (Number(existing.is_cashier_entry ?? 0) === 1 && isCashierEntry === 0) {
+    await env.DB.prepare(
+      `UPDATE cashier_product_notifications
+       SET is_resolved = 1, resolved_by = ?, resolved_at = ?
+       WHERE product_id = ? AND is_resolved = 0`
+    )
+      .bind(data.user.id, nowIso, id)
+      .run();
+  }
 
   const updated = await fetchProductById(env.DB, id);
   const serialized = updated ? serializeProduct(updated) : null;
