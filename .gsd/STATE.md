@@ -1,7 +1,30 @@
 ## Current Position
-- **Phase**: D1 Audit & Optimization — Wave 2 (completed)
-- **Task**: Wave 2 — Optimize D1 rows read & queries
+- **Phase**: D1 Audit & Optimization — Wave 1–3 (completed)
+- **Task**: Wave 3 — Audit D1 indexes & isolate local dev environment
 - **Status**: Verified
+
+## Wave 3 Summary
+
+**Objective:** Optimize Cloudflare D1 indexes for read/write balance and isolate local dev/migration scripts to local D1.
+
+**Changes:**
+- Created `migrations/0010_d1_index_optimization.sql`:
+  - Added `idx_sales_created_at`, `idx_stock_movements_created_at`, and `idx_parked_notes_status_expires`.
+  - Dropped redundant/write-amplifying indexes (`idx_parked_notes_status`, `idx_products_active`, `idx_audit_logs_table_name`, `idx_anggota_nrp`, `idx_mms_year_month`).
+  - Documented existing unique/FK indexes (`products(sku)` via `UNIQUE` autoindex, `sale_items(sale_id)` via `idx_sale_items_sale_id`).
+- Added `--local` D1 scripts in `package.json` (`dev:pages`, `d1:migrate:local`, `d1:list:local`).
+
+**Files Touched:**
+- `migrations/0010_d1_index_optimization.sql`
+- `package.json`
+
+**Verification:**
+- `npx wrangler d1 migrations apply keisya --local`: PASS (9 commands executed)
+- `npx wrangler d1 execute keisya --local`: Verified all target indexes in `sqlite_master`
+- `npm run typecheck`: PASS
+- `npm run typecheck:functions`: PASS
+- `npm test`: 133/133 files, 1894/1894 tests PASS
+- `npm run build`: PASS
 
 ## Wave 2 Summary
 

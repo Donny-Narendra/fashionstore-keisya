@@ -8,11 +8,14 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:pages": "wrangler pages dev dist --local",
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "typecheck:functions": "tsc -p functions/tsconfig.json --noEmit"
+    "typecheck:functions": "tsc -p functions/tsconfig.json --noEmit",
+    "d1:migrate:local": "wrangler d1 migrations apply keisya --local",
+    "d1:list:local": "wrangler d1 migrations list keisya --local"
   },
   "repository": {
     "type": "git",
