@@ -1,7 +1,39 @@
 ## Current Position
-- **Phase**: D1 Audit & Optimization — Wave 1 (completed)
-- **Task**: Wave 1 — Stop D1 row write leaks
+- **Phase**: D1 Audit & Optimization — Wave 2 (completed)
+- **Task**: Wave 2 — Optimize D1 rows read & queries
 - **Status**: Verified
+
+## Wave 2 Summary
+
+**Objective:** Reduce D1 rows read & queries via POS local catalog caching, debounced server-side product pagination, and eliminating N+1/duplicate queries in backend reports.
+
+**Changes:**
+- Added compact POS catalog endpoint mode (`?compact=1`) and server-side pagination/sorting/summary (`?page=&limit=&sort_by=&sort_dir=&include_summary=1`) to `functions/api/products/index.ts`.
+- Created `src/services/posCatalogCache.ts` (IndexedDB + memory/localStorage cache, `loadPosCatalog`, `applyLocalStockDelta`, `upsertLocalCatalogProduct`) and integrated into `src/pages/pos/index.tsx`, `src/components/pos/POSHeader.tsx` (manual Refresh Katalog button), and `src/components/pos/ProductSearchInput.tsx` (local filtering, exact SKU priority, 50-item DOM cap).
+- Added `fetchProductsPage` in `src/services/productService.ts` and updated `src/pages/admin/ManajemenProduk.tsx` (+ mock in `ManajemenProduk.test.tsx`) to use 400ms search debounce, server-side pagination, and lightweight `lowStockCount` banner.
+- Eliminated chunked per-shift N+1 `sales` queries in `functions/api/reports/retail.ts` (`getShiftReport`) via single SQL `GROUP BY shift_id` aggregation.
+- Merged duplicate `SELECT ... FROM loans` queries in `functions/api/reports/financial.ts` into a single unified query.
+
+**Files Touched:**
+- `functions/api/products/index.ts`
+- `functions/api/reports/retail.ts`
+- `functions/api/reports/financial.ts`
+- `src/services/posCatalogCache.ts`
+- `src/services/productService.ts`
+- `src/components/pos/POSHeader.tsx`
+- `src/components/pos/ProductSearchInput.tsx`
+- `src/pages/pos/index.tsx`
+- `src/pages/admin/ManajemenProduk.tsx`
+- `src/pages/admin/ManajemenProduk.test.tsx`
+
+**Verification:**
+- `npm run typecheck`: PASS
+- `npm run typecheck:functions`: PASS
+- `npm test`: 133/133 files, 1894/1894 tests PASS
+- `npm run build`: PASS
+
+**Next Wave TODO:**
+- Wave 3: Audit & optimize D1 indexes (`migrations/0010_d1_index_optimization.sql`), isolate dev scripts to local D1 in `package.json`, apply & verify migrations locally.
 
 ## Wave 1 Summary
 

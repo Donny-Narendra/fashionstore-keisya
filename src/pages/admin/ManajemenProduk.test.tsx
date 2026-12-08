@@ -29,6 +29,14 @@ vi.mock('../../services/productService', () => ({
   bulkSetAllProductMinStock: vi.fn().mockResolvedValue(undefined),
   deleteAllProductsInventory: vi.fn().mockResolvedValue(0),
   fetchAllProductsPaged: vi.fn().mockResolvedValue([]),
+  fetchProductsPage: vi.fn().mockResolvedValue({
+    products: [],
+    total: 0,
+    page: 1,
+    limit: 10,
+    lowStockCount: 0,
+    cashierEntryProducts: [],
+  }),
   resetAllProductStockToZero: vi.fn().mockResolvedValue(undefined),
 }));
 

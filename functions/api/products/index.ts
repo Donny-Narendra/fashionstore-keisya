@@ -64,6 +64,22 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
   const categoryId = (url.searchParams.get('category_id') || '').trim();
   const activeOnly = (url.searchParams.get('active_only') || '').trim().toLowerCase();
   const lowStock = (url.searchParams.get('low_stock') || '').trim().toLowerCase();
+  const compact = (url.searchParams.get('compact') || '').trim().toLowerCase();
+  const includeSummary = (url.searchParams.get('include_summary') || '').trim().toLowerCase();
+  const rawLimit = url.searchParams.get('limit');
+  const rawPage = url.searchParams.get('page');
+  const sortBy = (url.searchParams.get('sort_by') || '').trim().toLowerCase();
+  const sortDir = (url.searchParams.get('sort_dir') || 'asc').trim().toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+
+  const isCompactMode = compact === '1' || compact === 'true';
+  const isPaginated = rawLimit !== null && rawLimit !== '';
+  const limit = isPaginated
+    ? Math.min(200, Math.max(1, Math.trunc(Number(rawLimit) || 10)))
+    : 0;
+  const page = isPaginated
+    ? Math.max(1, Math.trunc(Number(rawPage) || 1))
+    : 1;
+  const offset = isPaginated ? (page - 1) * limit : 0;
 
   const whereClauses: string[] = [];
   const bindings: unknown[] = [];
@@ -89,10 +105,75 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-  let res: D1Result<ProductJoinedRow>;
-  try {
-    res = await env.DB.prepare(
-      `SELECT
+  const sortMap: Record<string, string> = {
+    name: `p.name ${sortDir}, p.created_at ASC`,
+    buy_price: `p.buy_price ${sortDir}, p.name ASC`,
+    sell_price: `p.sell_price ${sortDir}, p.name ASC`,
+    stock: `p.stock ${sortDir}, p.name ASC`,
+  };
+  const orderBySql = sortMap[sortBy] || 'p.name ASC, p.created_at ASC';
+
+  // Compact POS catalog mode: slim projection, no category JOIN
+  if (isCompactMode && !isPaginated) {
+    let res: D1Result<ProductJoinedRow>;
+    try {
+      res = await env.DB.prepare(
+        `SELECT
+           p.id,
+           p.sku,
+           p.name,
+           p.category_id,
+           NULL AS category_name,
+           p.unit,
+           p.buy_price,
+           p.sell_price,
+           p.stock,
+           p.min_stock_alert,
+           p.is_active,
+           p.is_cashier_entry,
+           p.created_at,
+           p.updated_at
+         FROM products p
+         ${whereSql}
+         ORDER BY ${orderBySql}`
+      )
+        .bind(...bindings)
+        .all<ProductJoinedRow>();
+    } catch (err) {
+      if (!isMissingCashierEntrySchemaError(err)) {
+        throw err;
+      }
+      res = await env.DB.prepare(
+        `SELECT
+           p.id,
+           p.sku,
+           p.name,
+           p.category_id,
+           NULL AS category_name,
+           p.unit,
+           p.buy_price,
+           p.sell_price,
+           p.stock,
+           p.min_stock_alert,
+           p.is_active,
+           p.created_at,
+           p.updated_at
+         FROM products p
+         ${whereSql}
+         ORDER BY ${orderBySql}`
+      )
+        .bind(...bindings)
+        .all<ProductJoinedRow>();
+    }
+
+    const products = (res.results ?? []).map(serializeProduct);
+    return jsonResponse({ products, total: products.length }, 200);
+  }
+
+  const paginationSql = isPaginated ? ' LIMIT ? OFFSET ?' : '';
+  const queryBindings = isPaginated ? [...bindings, limit, offset] : bindings;
+
+  const selectWithCashier = `SELECT
          p.id,
          p.sku,
          p.name,
@@ -114,16 +195,9 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
        FROM products p
        LEFT JOIN product_categories pc ON pc.id = p.category_id
        ${whereSql}
-       ORDER BY p.name ASC, p.created_at ASC`
-    )
-      .bind(...bindings)
-      .all<ProductJoinedRow>();
-  } catch (err) {
-    if (!isMissingCashierEntrySchemaError(err)) {
-      throw err;
-    }
-    res = await env.DB.prepare(
-      `SELECT
+       ORDER BY ${orderBySql}${paginationSql}`;
+
+  const selectFallback = `SELECT
          p.id,
          p.sku,
          p.name,
@@ -140,14 +214,73 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
        FROM products p
        LEFT JOIN product_categories pc ON pc.id = p.category_id
        ${whereSql}
-       ORDER BY p.name ASC, p.created_at ASC`
-    )
-      .bind(...bindings)
+       ORDER BY ${orderBySql}${paginationSql}`;
+
+  let res: D1Result<ProductJoinedRow>;
+  let hasCashierEntrySchema = true;
+  try {
+    res = await env.DB.prepare(selectWithCashier)
+      .bind(...queryBindings)
+      .all<ProductJoinedRow>();
+  } catch (err) {
+    if (!isMissingCashierEntrySchemaError(err)) {
+      throw err;
+    }
+    hasCashierEntrySchema = false;
+    res = await env.DB.prepare(selectFallback)
+      .bind(...queryBindings)
       .all<ProductJoinedRow>();
   }
 
   const products = (res.results ?? []).map(serializeProduct);
-  return jsonResponse({ products, total: products.length }, 200);
+
+  if (!isPaginated) {
+    return jsonResponse({ products, total: products.length }, 200);
+  }
+
+  const wantSummary = includeSummary === '1' || includeSummary === 'true';
+
+  const [countRow, lowStockRow, cashierEntryRes] = await Promise.all([
+    env.DB.prepare(`SELECT COUNT(*) AS total FROM products p ${whereSql}`)
+      .bind(...bindings)
+      .first<{ total: number }>(),
+    wantSummary
+      ? env.DB.prepare('SELECT COUNT(*) AS low_stock_count FROM products WHERE stock <= min_stock_alert')
+          .first<{ low_stock_count: number }>()
+      : Promise.resolve(null),
+    wantSummary && hasCashierEntrySchema
+      ? env.DB.prepare(
+          `SELECT
+             p.id, p.sku, p.name, p.category_id, pc.name AS category_name,
+             p.unit, p.buy_price, p.sell_price, p.stock, p.min_stock_alert,
+             p.is_active, p.is_cashier_entry, p.cashier_initial_stock,
+             p.cashier_entry_note, p.cashier_entered_by, p.cashier_entered_at,
+             p.created_at, p.updated_at
+           FROM products p
+           LEFT JOIN product_categories pc ON pc.id = p.category_id
+           WHERE p.is_cashier_entry = 1
+           ORDER BY p.cashier_entered_at DESC, p.created_at DESC
+           LIMIT 50`
+        )
+          .all<ProductJoinedRow>()
+          .catch(() => ({ results: [] as ProductJoinedRow[] }))
+      : Promise.resolve({ results: [] as ProductJoinedRow[] }),
+  ]);
+
+  const total = Number(countRow?.total ?? products.length);
+  const responsePayload: Record<string, unknown> = {
+    products,
+    total,
+    page,
+    limit,
+  };
+
+  if (wantSummary) {
+    responsePayload.lowStockCount = Number(lowStockRow?.low_stock_count ?? 0);
+    responsePayload.cashierEntryProducts = (cashierEntryRes.results ?? []).map(serializeProduct);
+  }
+
+  return jsonResponse(responsePayload, 200);
 };
 
 interface NormalizedProductInput {

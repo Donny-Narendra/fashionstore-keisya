@@ -801,11 +801,10 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
     priorSalesRes,
     periodCfRes,
     periodSalesRes,
-    topupLoansRes,
+    allLoansUnifiedRes,
     periodSaleItemsRes,
     allRepaymentsRes,
     opnameAdjRes,
-    allLoansAsOfRes,
     allDepositTxRes,
     allMemberDepositsRes,
     allActiveProductsRes,
@@ -893,18 +892,25 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
       }>(),
     db
       .prepare(
-        `SELECT id, loan_number, refinanced_loan_id, topup_settlement_amount,
-                transaction_date, disbursed_at, approved_at, created_at, notes
+        `SELECT id, loan_number, member_id, amount, principal_amount, sisa_pinjaman, status,
+                refinanced_loan_id, topup_settlement_amount,
+                transaction_date, disbursed_at, approved_at, start_date, created_at, notes
          FROM loans`
       )
       .all<{
         id: string;
         loan_number: string | null;
+        member_id: string;
+        amount: number;
+        principal_amount: number;
+        sisa_pinjaman: number;
+        status: string;
         refinanced_loan_id: string | null;
         topup_settlement_amount: number | null;
         transaction_date: string | null;
         disbursed_at: string | null;
         approved_at: string | null;
+        start_date: string | null;
         created_at: string;
         notes: string | null;
       }>(),
@@ -1021,24 +1027,6 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
       }>(),
     db
       .prepare(
-        `SELECT id, member_id, amount, principal_amount, sisa_pinjaman, status,
-                transaction_date, disbursed_at, start_date, created_at
-         FROM loans`
-      )
-      .all<{
-        id: string;
-        member_id: string;
-        amount: number;
-        principal_amount: number;
-        sisa_pinjaman: number;
-        status: string;
-        transaction_date: string | null;
-        disbursed_at: string | null;
-        start_date: string | null;
-        created_at: string;
-      }>(),
-    db
-      .prepare(
         `SELECT member_deposit_id, transaction_type, amount, for_year, for_month, transaction_date, created_at
          FROM deposit_transactions`
       )
@@ -1115,6 +1103,9 @@ export const onRequestGet: AppPagesFunction = async ({ request, env, data }) => 
       .bind(endYearNum)
       .first<Record<string, unknown>>(),
   ]);
+
+  const topupLoansRes = allLoansUnifiedRes;
+  const allLoansAsOfRes = allLoansUnifiedRes;
 
   // ── A. Arus Kas (Opening Balance + Period Rows + Top-Up Consolidation) ──
   let prePeriodOpeningBalance = 0;

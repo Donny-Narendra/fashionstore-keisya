@@ -46,14 +46,8 @@ interface ProductUpsertPayload {
   updated_at: string;
 }
 
-/**
- * Mengambil seluruh baris produk dari D1 via GET /api/products.
- */
-export async function fetchAllProductsPaged(): Promise<Produk[]> {
-  const res = await apiFetch<{ products?: Produk[] }>('/api/products', {
-    method: 'GET',
-  });
-  return (res.products ?? []).map((p) => ({
+function normalizeProductRow(p: Produk): Produk {
+  return {
     ...p,
     buy_price: Number(p.buy_price ?? 0),
     sell_price: Number(p.sell_price ?? 0),
@@ -65,7 +59,73 @@ export async function fetchAllProductsPaged(): Promise<Produk[]> {
       p.cashier_initial_stock !== undefined && p.cashier_initial_stock !== null
         ? Number(p.cashier_initial_stock)
         : null,
-  }));
+  };
+}
+
+export interface PaginatedProductsResponse {
+  products: Produk[];
+  total: number;
+  page: number;
+  limit: number;
+  lowStockCount: number;
+  cashierEntryProducts: Produk[];
+}
+
+/**
+ * Mengambil satu halaman produk dari D1 dengan server-side pagination, sorting, search,
+ * dan ringkasan ringan (COUNT low stock & produk input kasir).
+ */
+export async function fetchProductsPage(params: {
+  page: number;
+  limit: number;
+  search?: string;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  includeSummary?: boolean;
+}): Promise<PaginatedProductsResponse> {
+  const qs = new URLSearchParams();
+  qs.set('page', String(Math.max(1, params.page)));
+  qs.set('limit', String(Math.min(200, Math.max(1, params.limit))));
+  if (params.search && params.search.trim()) {
+    qs.set('search', params.search.trim());
+  }
+  if (params.sortBy) {
+    qs.set('sort_by', params.sortBy);
+    qs.set('sort_dir', params.sortDir || 'asc');
+  }
+  if (params.includeSummary !== false) {
+    qs.set('include_summary', '1');
+  }
+
+  const res = await apiFetch<{
+    products?: Produk[];
+    total?: number;
+    page?: number;
+    limit?: number;
+    lowStockCount?: number;
+    cashierEntryProducts?: Produk[];
+  }>(`/api/products?${qs.toString()}`, { method: 'GET' });
+
+  const products = (res.products ?? []).map(normalizeProductRow);
+  const cashierEntryProducts = (res.cashierEntryProducts ?? []).map(normalizeProductRow);
+  return {
+    products,
+    total: Number(res.total ?? products.length),
+    page: Number(res.page ?? params.page),
+    limit: Number(res.limit ?? params.limit),
+    lowStockCount: Number(res.lowStockCount ?? 0),
+    cashierEntryProducts,
+  };
+}
+
+/**
+ * Mengambil seluruh baris produk dari D1 via GET /api/products.
+ */
+export async function fetchAllProductsPaged(): Promise<Produk[]> {
+  const res = await apiFetch<{ products?: Produk[] }>('/api/products', {
+    method: 'GET',
+  });
+  return (res.products ?? []).map(normalizeProductRow);
 }
 
 /**

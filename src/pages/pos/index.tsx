@@ -27,6 +27,11 @@ import {
   getParkedSales,
   cleanupAndGetParkedSales,
 } from '../../services/posParkedService';
+import {
+  loadPosCatalog,
+  applyLocalStockDelta,
+  upsertLocalCatalogProduct,
+} from '../../services/posCatalogCache';
 import { getPosSettings } from '../../services/posSettingsService';
 import { getActiveShift, CashierShift } from '../../services/cashierShiftService';
 import {
@@ -93,6 +98,7 @@ export default function POSPage() {
   const { showToast } = useFeedback();
   const auth = useOptionalAuth();
   const [products, setProducts] = useState<Produk[]>([]);
+  const [isRefreshingCatalog, setIsRefreshingCatalog] = useState(false);
   const [members, setMembers] = useState<any[]>([]);
   const [selectedMember, setSelectedMember] = useState<any | null>(null);
   const [cart, setCart] = useState<CartItem[]>(() => readDraftCartFromStorage());
@@ -145,18 +151,31 @@ export default function POSPage() {
     writeDraftCartToStorage(cart);
   }, [cart]);
 
-  const loadProductCatalog = useCallback(() => {
-    import('../../services/koperasiService')
-      .then(s => s.getProduk())
-      .then(data => setProducts(data.filter(p => p.is_active && p.stock > 0)))
-      .catch(err => {
+  const loadProductCatalog = useCallback(
+    async (forceRefresh = false) => {
+      if (forceRefresh) {
+        setIsRefreshingCatalog(true);
+      }
+      try {
+        const { products: catalog } = await loadPosCatalog(forceRefresh);
+        setProducts(catalog.filter((p) => p.is_active && p.stock > 0));
+        if (forceRefresh) {
+          showToast('Katalog produk POS berhasil disegarkan dari server.', 'success');
+        }
+      } catch (err) {
         console.error('Failed to load POS product catalog', err);
         showToast(
           err instanceof Error ? err.message : 'Gagal memuat katalog produk POS.',
           'error'
         );
-      });
-  }, [showToast]);
+      } finally {
+        if (forceRefresh) {
+          setIsRefreshingCatalog(false);
+        }
+      }
+    },
+    [showToast]
+  );
 
   const refreshParkedCount = useCallback(async () => {
     try {
@@ -261,7 +280,7 @@ export default function POSPage() {
         setParkedCount(list.length);
         if (cleanedCount > 0) {
           showToast(`Auto-restock: ${cleanedCount} transaksi kadaluwarsa dibersihkan.`, 'info');
-          loadProductCatalog();
+          loadProductCatalog(true);
         }
       })
       .catch(() => {});
@@ -361,9 +380,13 @@ export default function POSPage() {
           `Transaksi #${res.saleNumber} berhasil ditahan ${timeFormatted ? `(hingga ${timeFormatted} WIB)` : ''}. Stok direservasi.`,
           'success'
         );
+        const heldItems = cart.map((c) => ({ id: c.id, qty: c.qty }));
         setCart([]);
         await refreshParkedCount();
-        loadProductCatalog();
+        const updatedCatalog = await applyLocalStockDelta(heldItems);
+        if (updatedCatalog.length > 0) {
+          setProducts(updatedCatalog.filter((p) => p.is_active && p.stock > 0));
+        }
         setTimeout(() => searchInputRef.current?.focus(), 100);
       } else {
         showToast(res.error || 'Gagal menahan transaksi.', 'error');
@@ -536,7 +559,15 @@ export default function POSPage() {
        setLastPayment(payload);
        setLastSaleNumber(res.saleNumber || null);
        setModals(m => ({ ...m, splitPayment: false, receipt: true }));
-       loadProductCatalog();
+       // Sync local catalog stock without re-querying the full D1 products table
+       const soldItems = cart.map((c) => ({ id: c.id, qty: c.qty }));
+       applyLocalStockDelta(soldItems)
+         .then((updatedCatalog) => {
+           if (updatedCatalog.length > 0) {
+             setProducts(updatedCatalog.filter((p) => p.is_active && p.stock > 0));
+           }
+         })
+         .catch(() => {});
        if (selectedMember?.id) {
          getMemberFinancials(selectedMember.id).then(setMemberFinancials).catch(() => {});
        }
@@ -560,7 +591,7 @@ export default function POSPage() {
       setInitialPaymentMethod('Tunai');
     }
     refreshParkedCount();
-    loadProductCatalog();
+    loadProductCatalog(true);
     setTimeout(() => searchInputRef.current?.focus(), 100);
   };
 
@@ -609,6 +640,8 @@ export default function POSPage() {
         onOpenTutupKasir={() => setModals(m => ({ ...m, tutupKasir: true }))}
         onOpenPrinterSettings={() => setModals(m => ({ ...m, printerSettings: true }))}
         printerPaperSize={printerConfig.paperSize}
+        onRefreshCatalog={() => loadProductCatalog(true)}
+        isRefreshingCatalog={isRefreshingCatalog}
         onOpenOpname={canAccessOpname ? () => setModals(m => ({ ...m, opname: true })) : undefined}
         opnameProgress={
           canAccessOpname
@@ -844,14 +877,20 @@ export default function POSPage() {
                 : cartItem
             )
           );
-          setProducts((prev) =>
-            prev.map((prod) =>
+          setProducts((prev) => {
+            const next = prev.map((prod) =>
               prod.id === productId || (targetBarcode && prod.sku === targetBarcode)
                 ? { ...prod, sell_price: newPrice }
                 : prod
-            )
-          );
-          loadProductCatalog();
+            );
+            const updatedProd = next.find(
+              (prod) => prod.id === productId || (targetBarcode && prod.sku === targetBarcode)
+            );
+            if (updatedProd) {
+              upsertLocalCatalogProduct(updatedProd).catch(() => {});
+            }
+            return next;
+          });
         }}
       />
       <CashierNewProductModal
@@ -864,7 +903,7 @@ export default function POSPage() {
         onCreated={(createdProduct) => {
           setNewProductModal({ isOpen: false, prefillSku: '' });
           setProducts(prev => [createdProduct, ...prev.filter(p => p.id !== createdProduct.id)]);
-          loadProductCatalog();
+          upsertLocalCatalogProduct(createdProduct).catch(() => {});
           setCart(prev => {
             const existingIdx = prev.findIndex(
               item => item.id === createdProduct.id || item.barcode === createdProduct.sku

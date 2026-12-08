@@ -26,9 +26,21 @@ export default function ProductSearchInput({ products = [], onSelectProduct, onO
   const containerRef = useRef<HTMLDivElement>(null);
 
   const trimmedQuery = query.trim();
-  const filtered = trimmedQuery.length > 0 
-    ? products.filter(p => p.name.toLowerCase().includes(trimmedQuery.toLowerCase()) || p.sku.toLowerCase().includes(trimmedQuery.toLowerCase()))
+  const lowerQuery = trimmedQuery.toLowerCase();
+  const filtered = trimmedQuery.length > 0
+    ? products
+        .filter(
+          (p) =>
+            p.name.toLowerCase().includes(lowerQuery) ||
+            p.sku.toLowerCase().includes(lowerQuery)
+        )
+        .sort((a, b) => {
+          const aExact = a.sku.toLowerCase() === lowerQuery ? 0 : 1;
+          const bExact = b.sku.toLowerCase() === lowerQuery ? 0 : 1;
+          return aExact - bExact;
+        })
     : [];
+  const visibleResults = filtered.slice(0, 50);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -45,16 +57,16 @@ export default function ProductSearchInput({ products = [], onSelectProduct, onO
     
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveIndex(prev => (prev < filtered.length - 1 ? prev + 1 : prev));
+      setActiveIndex(prev => (prev < visibleResults.length - 1 ? prev + 1 : prev));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIndex(prev => (prev > 0 ? prev - 1 : 0));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (activeIndex >= 0 && activeIndex < filtered.length) {
-        handleSelect(filtered[activeIndex]);
-      } else if (filtered.length === 1) {
-        handleSelect(filtered[0]);
+      if (activeIndex >= 0 && activeIndex < visibleResults.length) {
+        handleSelect(visibleResults[activeIndex]);
+      } else if (visibleResults.length === 1 || (visibleResults.length > 0 && visibleResults[0].sku.toLowerCase() === lowerQuery)) {
+        handleSelect(visibleResults[0]);
       } else if (filtered.length === 0 && trimmedQuery.length > 0 && onOpenNewProduct) {
         onOpenNewProduct(trimmedQuery);
         setQuery('');
@@ -187,7 +199,7 @@ export default function ProductSearchInput({ products = [], onSelectProduct, onO
             <span>Hasil Pencarian Cepat Produk (Gunakan Panah ↑ ↓ dan Enter)</span>
             <span className="font-mono text-secondary">{filtered.length} Produk</span>
           </div>
-          {filtered.map((item, idx) => (
+          {visibleResults.map((item, idx) => (
             <div 
               key={item.id}
               className={`p-3 cursor-pointer flex items-center justify-between transition-colors ${idx === activeIndex ? 'bg-surface-container-low' : 'hover:bg-surface-container-low/50'}`}

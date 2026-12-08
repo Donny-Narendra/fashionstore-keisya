@@ -172,47 +172,63 @@ async function fetchShiftsWithLiveSales(
   const rows = shiftsRes.results ?? [];
   if (rows.length === 0) return [];
 
-  const shiftIds = rows.map((r) => r.id);
   const aggMap = new Map<
     string,
     { cash: number; deposit: number; credit: number; total: number; count: number }
   >();
 
-  const CHUNK = 80;
-  for (let i = 0; i < shiftIds.length; i += CHUNK) {
-    const slice = shiftIds.slice(i, i + CHUNK);
-    const placeholders = slice.map(() => '?').join(', ');
-    const salesRes = await db
-      .prepare(
-        `SELECT shift_id, total_amount, paid_cash, paid_deposit, paid_credit, payment_scheme
-         FROM sales
-         WHERE shift_id IN (${placeholders})
-           AND LOWER(COALESCE(sale_status, 'completed')) NOT IN ('cancelled', 'parked')`
-      )
-      .bind(...slice)
-      .all<ShiftLiveRow>();
+  // Single SQL aggregation replacing chunked per-shift loop queries (anti N+1)
+  const salesAggRes = await db
+    .prepare(
+      `SELECT
+         s.shift_id,
+         SUM(
+           CASE
+             WHEN COALESCE(s.paid_cash, 0) > 0 THEN COALESCE(s.paid_cash, 0)
+             WHEN LOWER(COALESCE(s.payment_scheme, 'cash')) = 'cash'
+                  AND COALESCE(s.paid_deposit, 0) = 0
+                  AND COALESCE(s.paid_credit, 0) = 0
+               THEN MAX(0, COALESCE(s.total_amount, 0))
+             ELSE 0
+           END
+         ) AS cash_sum,
+         SUM(MAX(0, COALESCE(s.paid_deposit, 0))) AS deposit_sum,
+         SUM(MAX(0, COALESCE(s.paid_credit, 0))) AS credit_sum,
+         SUM(MAX(0, COALESCE(s.total_amount, 0))) AS total_sum,
+         SUM(
+           CASE
+             WHEN COALESCE(s.paid_cash, 0) > 0 OR COALESCE(s.total_amount, 0) > 0 THEN 1
+             ELSE 0
+           END
+         ) AS tx_count
+       FROM sales s
+       WHERE s.shift_id IN (
+         SELECT cs.id
+         FROM cashier_shifts cs
+         WHERE ${whereClauses.join(' AND ')}
+       )
+         AND LOWER(COALESCE(s.sale_status, 'completed')) NOT IN ('cancelled', 'parked')
+       GROUP BY s.shift_id`
+    )
+    .bind(...bindings)
+    .all<{
+      shift_id: string | null;
+      cash_sum: number;
+      deposit_sum: number;
+      credit_sum: number;
+      total_sum: number;
+      tx_count: number;
+    }>();
 
-    for (const s of salesRes.results ?? []) {
-      if (!s.shift_id) continue;
-      const cur = aggMap.get(s.shift_id) || {
-        cash: 0,
-        deposit: 0,
-        credit: 0,
-        total: 0,
-        count: 0,
-      };
-      const cashVal = computeSaleCashPortion(s);
-      const depVal = Math.max(0, Number(s.paid_deposit ?? 0));
-      const crVal = Math.max(0, Number(s.paid_credit ?? 0));
-      const totVal = Math.max(0, Number(s.total_amount ?? 0));
-
-      cur.cash += cashVal;
-      cur.deposit += depVal;
-      cur.credit += crVal;
-      cur.total += totVal;
-      if (cashVal > 0 || totVal > 0) cur.count += 1;
-      aggMap.set(s.shift_id, cur);
-    }
+  for (const row of salesAggRes.results ?? []) {
+    if (!row.shift_id) continue;
+    aggMap.set(row.shift_id, {
+      cash: Math.max(0, Number(row.cash_sum ?? 0)),
+      deposit: Math.max(0, Number(row.deposit_sum ?? 0)),
+      credit: Math.max(0, Number(row.credit_sum ?? 0)),
+      total: Math.max(0, Number(row.total_sum ?? 0)),
+      count: Math.max(0, Number(row.tx_count ?? 0)),
+    });
   }
 
   return rows.map((row) => {

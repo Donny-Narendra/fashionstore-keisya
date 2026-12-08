@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ClipboardCheck, LayoutDashboard, Printer } from 'lucide-react';
+import { ClipboardCheck, LayoutDashboard, Printer, RefreshCw } from 'lucide-react';
 import { useOptionalAuth } from '../../contexts/AuthContext';
 import { CashierShift } from '../../services/cashierShiftService';
 import type { PrinterPaperSize } from '../../utils/printerConfig';
@@ -20,6 +20,8 @@ interface POSHeaderProps {
   opnameProgress?: { completed: number; total: number; pendingRecount: number } | null;
   onOpenPrinterSettings?: () => void;
   printerPaperSize?: PrinterPaperSize;
+  onRefreshCatalog?: () => void;
+  isRefreshingCatalog?: boolean;
 }
 
 export default function POSHeader({
@@ -37,6 +39,8 @@ export default function POSHeader({
   opnameProgress = null,
   onOpenPrinterSettings,
   printerPaperSize = '80mm',
+  onRefreshCatalog,
+  isRefreshingCatalog = false,
 }: POSHeaderProps) {
   const [time, setTime] = useState(new Date());
   const auth = useOptionalAuth();
@@ -183,6 +187,25 @@ export default function POSHeader({
                 <span className="hidden sm:inline">Cek Fisik</span>
                 <span className="font-mono text-[11px] px-1.5 py-0.2 rounded bg-black/20">
                   {opnameProgress ? `${opnameProgress.completed}/${opnameProgress.total}` : '0/0'}
+                </span>
+              </button>
+            )}
+
+            {onRefreshCatalog && (
+              <button
+                type="button"
+                onClick={onRefreshCatalog}
+                disabled={isRefreshingCatalog}
+                title="Refresh Katalog Produk dari Server D1"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-container-lowest/15 hover:bg-surface-container-lowest/25 border border-surface-container-lowest/20 text-surface-container-lowest text-label-sm font-semibold transition active:scale-95 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-secondary-fixed shrink-0 ${
+                    isRefreshingCatalog ? 'animate-spin' : ''
+                  }`}
+                />
+                <span className="hidden lg:inline">
+                  {isRefreshingCatalog ? 'Menyegarkan...' : 'Refresh Katalog'}
                 </span>
               </button>
             )}
