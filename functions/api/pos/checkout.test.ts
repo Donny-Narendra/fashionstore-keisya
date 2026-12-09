@@ -183,9 +183,10 @@ describe('POST /api/pos/checkout', () => {
     expect(insertSale?.args[3]).toBe('admin-user-1');
   });
 
-  it('still returns 201 when writeAuditLog fails after D1 batch commits', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { db } = createMockDb({ auditError: new Error('audit_logs write failed') });
+  it('bypasses audit_logs writes and still returns 201 after D1 batch commits', async () => {
+    const { db, executedQueries } = createMockDb({
+      auditError: new Error('audit_logs write failed'),
+    });
     const ctx = buildContext(db, {
       member_id: null,
       shift_id: 'shift-1',
@@ -205,8 +206,7 @@ describe('POST /api/pos/checkout', () => {
 
     expect(response.status).toBe(201);
     expect(json.success).toBe(true);
-    expect(warnSpy).toHaveBeenCalled();
-    warnSpy.mockRestore();
+    expect(executedQueries.some((q) => /INSERT INTO audit_logs/i.test(q.sql))).toBe(false);
   });
 
   it('returns explicit DB error detail instead of generic 500 message when batch fails', async () => {

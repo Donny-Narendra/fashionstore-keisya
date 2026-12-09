@@ -38,6 +38,12 @@ export function requireAdmin(context: AdminGuardContext): Response | null {
   return null;
 }
 
+/**
+ * Global kill-switch for audit log writes across the application.
+ * Set to `false` to bypass all `audit_logs` reads/writes at runtime.
+ */
+export const AUDIT_LOG_ENABLED = false;
+
 function serializeAuditPayload(value: unknown): string | null {
   if (value === undefined || value === null) {
     return null;
@@ -53,13 +59,18 @@ function serializeAuditPayload(value: unknown): string | null {
 }
 
 /**
- * Writes an entry into `audit_logs` only if `cooperative_settings.audit_logging_enabled` is 1.
- * If audit logging is suspended (0), the write is skipped safely.
+ * Writes an entry into `audit_logs` only if `AUDIT_LOG_ENABLED` is true and
+ * `cooperative_settings.audit_logging_enabled` is 1.
+ * When `AUDIT_LOG_ENABLED` is false, all DB queries and writes are bypassed.
  */
 export async function writeAuditLog(
   db: D1Database,
   params: WriteAuditLogParams
 ): Promise<WriteAuditLogResult> {
+  if (!AUDIT_LOG_ENABLED) {
+    return { written: false };
+  }
+
   const settingRow = await db
     .prepare('SELECT audit_logging_enabled FROM cooperative_settings LIMIT 1')
     .first<{ audit_logging_enabled: number }>();

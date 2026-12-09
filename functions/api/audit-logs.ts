@@ -1,4 +1,4 @@
-import { requireAdmin } from '../lib/audit';
+import { AUDIT_LOG_ENABLED, requireAdmin } from '../lib/audit';
 import { jsonResponse } from '../lib/auth';
 import type { AppPagesFunction } from '../lib/types';
 
@@ -162,6 +162,19 @@ export const onRequestDelete: AppPagesFunction = async (context) => {
     total: number;
   }>();
   const deletedCount = Number(countRow?.total ?? 0);
+
+  if (!AUDIT_LOG_ENABLED) {
+    await env.DB.prepare('DELETE FROM audit_logs').run();
+    return jsonResponse(
+      {
+        success: true,
+        deletedCount,
+        remainingCount: 0,
+        markerId: null,
+      },
+      200
+    );
+  }
 
   const markerId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
